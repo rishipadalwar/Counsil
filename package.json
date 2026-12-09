@@ -1,0 +1,15 @@
+{
+  "name": "counsil",
+  "version": "0.1.0",
+  "private": true,
+  "description": "A 3D AI office: each role is a cabin staffed by an LLM you choose, plus a meeting room where they talk it out.",
+  "type": "module",
+  "scripts": {
+    "start": "node server/index.js",
+    "dev": "node --watch server/index.js"
+  },
+  "engines": { "node": ">=20" },
+  "dependencies": {
+    "three": "^0.187.0"
+  }
+}

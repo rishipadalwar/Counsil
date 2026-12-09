@@ -1,0 +1,270 @@
+// Counsil: a tiny local server. Serves the 3D office and relays chats to OpenRouter or Ollama.
+// It only listens on this computer (127.0.0.1), and your key never leaves the server.
+import http from 'node:http';
+import fs from 'node:fs';
+import path from 'node:path';
+import { ROOT, loadEnv, saveEnv, getState, save, newId, modelById, roleOfModel, defaultPrompt, resetState } from './store.js';
+import { streamChat, openrouterCatalog, ollamaCatalog, hasKey, ollamaUrl, checkKey, notReady } from './llm.js';
+import { ROLE_ORDER } from './defaults.js';
+
+loadEnv();
+const PORT = Number(process.env.PORT) || 4747;
+const HOST = process.env.HOST || '127.0.0.1';
+const PUBLIC = path.join(ROOT, 'public');
+const THREE = path.join(ROOT, 'node_modules', 'three');
+const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css', '.json': 'application/json', '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon' };
+
+/* ---------- helpers ---------- */
+const send = (res, code, body) => { res.writeHead(code, { 'content-type': 'application/json' }); res.end(JSON.stringify(body)); };
+const fail = (res, code, message) => send(res, code, { error: message });
+async function readBody(req) {
+  let raw = '';
+  for await (const c of req) { raw += c; if (raw.length > 2e6) throw new Error('Request too large'); }
+  return raw ? JSON.parse(raw) : {};
+}
+function serveFile(res, base, rel) {
+  const file = path.normalize(path.join(base, rel));
+  if (!file.startsWith(base)) return fail(res, 403, 'Forbidden');
+  fs.readFile(file, (err, data) => {
+    if (err) return fail(res, 404, 'Not found');
+    res.writeHead(200, { 'content-type': TYPES[path.extname(file)] || 'application/octet-stream', 'cache-control': 'no-cache' });
+    res.end(data);
+  });
+}
+// Streams newline-delimited JSON events to the browser.
+function openStream(req, res) {
+  res.writeHead(200, { 'content-type': 'application/x-ndjson', 'cache-control': 'no-cache', 'x-accel-buffering': 'no' });
+  const ctl = new AbortController();
+  res.on('close', () => { if (!res.writableFinished) ctl.abort(); });
+  return { emit: ev => { if (!res.writableEnded) res.write(JSON.stringify(ev) + '\n'); }, end: () => res.end(), signal: ctl.signal };
+}
+
+function publicState() {
+  const s = getState();
+  return {
+    roles: Object.fromEntries(ROLE_ORDER.map(k => [k, { ...s.roles[k], defaultPrompt: defaultPrompt(k), history: s.roles[k].history.slice(-60) }])),
+    roleOrder: ROLE_ORDER,
+    lobby: s.lobby,
+    meetings: s.meetings.slice(-20).map(m => ({ ...m })),
+    settings: settingsInfo(),
+  };
+}
+function settingsInfo() {
+  const k = (process.env.OPENROUTER_API_KEY || '').trim();
+  return { hasKey: hasKey(), keyHint: k ? `…${k.slice(-4)}` : '', ollamaUrl: ollamaUrl() };
+}
+
+/* ---------- prompts ---------- */
+function teamLine(exceptKey) {
+  const s = getState();
+  return ROLE_ORDER.filter(k => k !== exceptKey).map(k => `${s.roles[k].name} (${modelById(s.roles[k].modelId)?.label || 'empty desk'})`).join(', ');
+}
+function latestNotes() {
+  const m = getState().meetings.filter(x => x.summary).at(-1);
+  return m ? `\n\nNotes from the team's latest meeting (topic: "${m.topic}"):\n${m.summary}` : '';
+}
+function systemFor(key) {
+  const r = getState().roles[key];
+  return `${r.prompt}\n\nYou work in "Counsil", a small office of AI colleagues, each a different AI model. Your role: ${r.name}. Your teammates: ${teamLine(key)}. The person messaging you is the human who runs the office. Keep replies focused and reasonably short unless asked for depth. Use Markdown for lists and code.${latestNotes()}`;
+}
+
+/* ---------- 1:1 chat ---------- */
+async function chat(req, res, key) {
+  const s = getState();
+  const role = s.roles[key];
+  if (!role) return fail(res, 404, 'No such role');
+  const { message, from } = await readBody(req);
+  if (!message?.trim()) return fail(res, 400, 'Empty message');
+  const model = modelById(role.modelId);
+  if (!model) return fail(res, 400, `Nobody is at the ${role.name} desk. Drag a model from the lobby onto it.`);
+  if (notReady(model)) return fail(res, 400, notReady(model));
+
+  const userMsg = { id: newId(), role: 'user', content: message.trim(), from: from || 'You', ts: Date.now() };
+  role.history.push(userMsg);
+  save();
+  const stream = openStream(req, res);
+  stream.emit({ type: 'start', model: model.label, modelId: model.id, userMsg });
+  const messages = [{ role: 'system', content: systemFor(key) },
+    ...role.history.slice(-30).map(m => ({ role: m.role, content: m.role === 'user' && m.from && m.from !== 'You' ? `[${m.from}] ${m.content}` : m.content }))];
+  try {
+    const text = await streamChat(model, messages, t => stream.emit({ type: 'delta', text: t }), stream.signal);
+    const reply = { id: newId(), role: 'assistant', content: text, model: model.label, ts: Date.now() };
+    role.history.push(reply);
+    save();
+    stream.emit({ type: 'done', reply });
+  } catch (e) {
+    if (!stream.signal.aborted) stream.emit({ type: 'error', message: e.message });
+  }
+  stream.end();
+}
+
+/* ---------- meeting ---------- */
+function transcriptText(turns) {
+  return turns.map(t => `${t.name}: ${t.content}`).join('\n\n');
+}
+async function meeting(req, res) {
+  const s = getState();
+  const body = await readBody(req);
+  const topic = String(body.topic || '').trim();
+  if (!topic) return fail(res, 400, 'Give the meeting a topic.');
+  const rounds = Math.max(1, Math.min(3, Number(body.rounds) || 1));
+  const attendees = ROLE_ORDER.filter(k => k !== 'pm' && (body.attendees || []).includes(k) && s.roles[k].modelId);
+  if (!s.roles.pm.modelId) return fail(res, 400, 'The PM chairs meetings, so the PM desk needs a model first.');
+  if (!attendees.length) return fail(res, 400, 'Invite at least one person besides the PM.');
+  for (const k of ['pm', ...attendees]) { const why = notReady(modelById(s.roles[k].modelId)); if (why) return fail(res, 400, why); }
+
+  const m = { id: newId(), topic, attendees: ['pm', ...attendees], rounds, turns: [], summary: '', ts: Date.now() };
+  const stream = openStream(req, res);
+  stream.emit({ type: 'meeting', meeting: m });
+  const names = m.attendees.map(k => s.roles[k].name).join(', ');
+
+  async function speak(key, kind, instruction) {
+    const role = s.roles[key];
+    const model = modelById(role.modelId);
+    const turn = { key, name: role.name, model: model.label, kind, content: '' };
+    stream.emit({ type: 'turn', key, name: role.name, model: model.label, kind });
+    const sys = `${role.prompt}\n\nYou are in a meeting at "Counsil", an office of AI colleagues. Attendees: ${names}. The PM chairs. The topic, set by the human who runs the office: "${topic}". You speak as the ${role.name}.${latestNotes()}`;
+    const user = `${m.turns.length ? `Meeting so far:\n\n${transcriptText(m.turns)}\n\n---\n\n` : ''}${instruction}`;
+    turn.content = await streamChat(model, [{ role: 'system', content: sys }, { role: 'user', content: user }], t => stream.emit({ type: 'delta', text: t }), stream.signal);
+    m.turns.push(turn);
+    stream.emit({ type: 'turn-end', key, content: turn.content });
+    return turn.content;
+  }
+
+  try {
+    await speak('pm', 'open', `Open the meeting in 2 to 4 sentences: frame the topic and say what you need from each attendee. Do not answer the question yourself yet.`);
+    for (let r = 1; r <= rounds; r++) {
+      for (const k of attendees) {
+        if (stream.signal.aborted) throw new Error('stopped');
+        await speak(k, 'speech', r === 1
+          ? `Your turn. Give your take from your role, in at most 120 words. Build on or challenge what others said; don't repeat them.`
+          : `Round ${r}. React to the discussion in at most 90 words: agree, push back, or add what is missing. If you have nothing new, say so in one line.`);
+      }
+    }
+    const summary = await speak('pm', 'summary', `Close the meeting. Write the outcome in Markdown with exactly these sections:\n**Decision** (1 to 3 sentences)\n**Action items** (bullets, each starting with the owner's role in bold)\n**Open questions** (bullets, or "None")`);
+    m.summary = summary;
+  } catch (e) {
+    if (!stream.signal.aborted && e.message !== 'stopped') stream.emit({ type: 'error', message: e.message });
+    m.stopped = true;
+  }
+  if (m.turns.length) { s.meetings.push(m); s.meetings = s.meetings.slice(-50); save(); }
+  stream.emit({ type: 'done', meeting: m });
+  stream.end();
+}
+
+/* ---------- routes ---------- */
+async function api(req, res, url) {
+  const s = getState();
+  const p = url.pathname;
+  const M = req.method;
+
+  if (p === '/api/state' && M === 'GET') return send(res, 200, publicState());
+
+  if (p === '/api/settings' && M === 'POST') {
+    const { openrouterKey, ollamaUrl: ou } = await readBody(req);
+    const updates = {};
+    if (typeof openrouterKey === 'string' && openrouterKey.trim()) {
+      const key = openrouterKey.trim();
+      if (!/^[\x21-\x7e]{10,300}$/.test(key)) return fail(res, 400, "That doesn't look like an API key.");
+      try { await checkKey(key); } catch (e) { return fail(res, 400, e.message); }
+      updates.OPENROUTER_API_KEY = key;
+    }
+    if (typeof ou === 'string' && ou.trim()) {
+      if (!/^https?:\/\/[^\s]+$/.test(ou.trim())) return fail(res, 400, 'Ollama address should look like http://localhost:11434');
+      updates.OLLAMA_URL = ou.trim();
+    }
+    if (Object.keys(updates).length) saveEnv(updates);
+    return send(res, 200, settingsInfo());
+  }
+
+  if (p === '/api/status' && M === 'GET') {
+    const ol = await ollamaCatalog();
+    let credits = null;
+    if (hasKey()) { try { credits = await checkKey(process.env.OPENROUTER_API_KEY.trim()); } catch {} }
+    return send(res, 200, { ...settingsInfo(), ollamaOnline: ol.online, ollamaModels: ol.list.length, key: credits && { usage: credits.usage, limit: credits.limit, freeTier: credits.is_free_tier } });
+  }
+
+  if (p === '/api/catalog' && M === 'GET') {
+    const [or, ol] = await Promise.all([openrouterCatalog().catch(e => ({ error: e.message })), ollamaCatalog()]);
+    return send(res, 200, { openrouter: Array.isArray(or) ? or : [], openrouterError: or.error, ollama: ol.list, ollamaOnline: ol.online });
+  }
+
+  if (p === '/api/lobby' && M === 'POST') {
+    const { provider, model, label } = await readBody(req);
+    if (!['openrouter', 'ollama'].includes(provider) || !model) return fail(res, 400, 'Pick a model to hire.');
+    if (s.lobby.length >= 18) return fail(res, 400, 'The lobby is full (18 models). Let someone go first.');
+    const entry = { id: newId(), provider, model: String(model), label: String(label || model).slice(0, 40) };
+    s.lobby.push(entry); save();
+    return send(res, 200, { entry, state: publicState() });
+  }
+
+  let m;
+  if ((m = p.match(/^\/api\/lobby\/(\w+)$/)) && M === 'DELETE') {
+    if (roleOfModel(m[1])) return fail(res, 400, 'That model is at a desk. Swap it out first.');
+    s.lobby = s.lobby.filter(x => x.id !== m[1]); save();
+    return send(res, 200, publicState());
+  }
+
+  if (p === '/api/assign' && M === 'POST') {
+    const { role, modelId } = await readBody(req);
+    if (!s.roles[role]) return fail(res, 404, 'No such role');
+    if (modelId && !modelById(modelId)) return fail(res, 404, 'No such model');
+    const other = modelId && roleOfModel(modelId);
+    if (other && other !== role) s.roles[other].modelId = s.roles[role].modelId; // trade desks
+    s.roles[role].modelId = modelId || null;
+    save();
+    return send(res, 200, publicState());
+  }
+
+  if ((m = p.match(/^\/api\/roles\/(\w+)$/)) && M === 'PATCH') {
+    const r = s.roles[m[1]];
+    if (!r) return fail(res, 404, 'No such role');
+    const { prompt, name } = await readBody(req);
+    if (typeof prompt === 'string') r.prompt = prompt.trim() || defaultPrompt(m[1]);
+    if (typeof name === 'string' && name.trim()) r.name = name.trim().slice(0, 24);
+    save();
+    return send(res, 200, publicState());
+  }
+
+  if ((m = p.match(/^\/api\/roles\/(\w+)\/history$/)) && M === 'DELETE') {
+    if (!s.roles[m[1]]) return fail(res, 404, 'No such role');
+    s.roles[m[1]].history = []; save();
+    return send(res, 200, publicState());
+  }
+
+  if ((m = p.match(/^\/api\/chat\/(\w+)$/)) && M === 'POST') return chat(req, res, m[1]);
+  if (p === '/api/meeting' && M === 'POST') return meeting(req, res);
+
+  if ((m = p.match(/^\/api\/meetings\/(\w+)$/)) && M === 'DELETE') {
+    s.meetings = s.meetings.filter(x => x.id !== m[1]); save();
+    return send(res, 200, publicState());
+  }
+
+  if (p === '/api/reset' && M === 'POST') { resetState(); return send(res, 200, publicState()); }
+
+  return fail(res, 404, 'Unknown API route');
+}
+
+const server = http.createServer(async (req, res) => {
+  const url = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
+  try {
+    if (url.pathname.startsWith('/api/')) {
+      // Only accept API calls from this app's own page.
+      const origin = req.headers.origin;
+      if (origin && new URL(origin).host !== req.headers.host) return fail(res, 403, 'Cross-site request blocked');
+      return await api(req, res, url);
+    }
+    if (url.pathname.startsWith('/vendor/three/')) return serveFile(res, THREE, url.pathname.slice('/vendor/three/'.length));
+    return serveFile(res, PUBLIC, url.pathname === '/' ? 'index.html' : decodeURIComponent(url.pathname));
+  } catch (e) {
+    console.error(e);
+    if (!res.headersSent) fail(res, 500, e.message);
+    else res.end();
+  }
+});
+
+server.listen(PORT, HOST, () => {
+  getState();
+  console.log(`\n  Counsil is open at http://localhost:${PORT}\n`);
+  if (!hasKey()) console.log('  No OpenRouter key yet: paste one in the app\'s Settings panel.\n');
+});
