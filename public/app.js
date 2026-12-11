@@ -123,6 +123,7 @@ function render(scrollDown) {
   let h = '';
   if (S.roles[cur]) h = cabinView(cur);
   else if (cur === 'meet') h = meetView();
+  else if (cur === 'task') h = taskView();
   else if (cur === 'lobby') h = lobbyView();
   else if (cur === 'settings') h = settingsView();
   panel.innerHTML = h; panel.hidden = false; inset();
@@ -387,6 +388,133 @@ async function startMeeting() {
   if (cur === 'meet') render(true);
 }
 
+/* ---------- tasks: you give a task, the PM assigns it, everyone works, a meeting refines it ---------- */
+let taskRun = null;      // live task
+let viewTask = null;     // id of a past task being viewed
+let taskImage = null;    // data URL of the attached image (downscaled)
+const PHASES = { look: 'Looking at your image', plan: 'The PM is splitting up the work', work: 'Everyone is working on their part', meeting: 'Review meeting: debating and refining', final: 'The PM is writing your final answer' };
+
+function taskView() {
+  if (taskRun) return liveTaskView();
+  if (viewTask) {
+    const t = (S.tasks || []).find(x => x.id === viewTask);
+    if (t) return `${head('Task', t.text.slice(0, 80) + (t.text.length > 80 ? '…' : ''), `<p class="kick">${new Date(t.ts).toLocaleString()}${t.status !== 'done' ? ' · stopped' : ''}</p>`)}
+      <div class="pb">${taskBody(t)}</div>
+      <div class="pf row"><button class="b ghost" data-act="backtask">Back</button>${t.final ? '<button class="b" data-act="copyfinal">Copy the answer</button>' : ''}<button class="b warn" data-act="deltask" data-id="${t.id}">Delete</button></div>`;
+  }
+  const past = (S.tasks || []).slice().reverse();
+  const team = S.roleOrder.filter(k => k !== 'pm' && S.roles[k].modelId);
+  return `${head('Task', 'Give the team a task', `<p class="hint" style="margin:0">The PM splits it up and assigns the parts. Everyone works on theirs, then they meet to debate and refine, and the PM hands you the final answer.</p>`)}
+  <div class="pb">
+    <label class="f" for="tasktext">What do you need?</label>
+    <textarea id="tasktext" data-keep="task" rows="5" placeholder="e.g. Plan and write a landing page for my bakery. Or attach a screenshot and ask what's wrong with it."></textarea>
+    <div class="row" style="margin-top:8px">
+      <label class="b sm ghost" style="display:inline-flex;align-items:center;cursor:pointer">📎 Attach an image<input type="file" id="taskimg" accept="image/*" hidden></label>
+      <span class="hint" style="margin:0">or paste one into the box</span>
+    </div>
+    ${taskImage ? `<div class="row" style="margin-top:8px"><img src="${taskImage}" alt="Attached image" style="max-height:120px;max-width:100%;border-radius:10px;border:2px solid var(--line)"><button class="b sm ghost" data-act="rmimg">Remove</button></div>` : ''}
+    <label class="f" for="taskrounds">Debate rounds in the meeting</label>
+    <select id="taskrounds" style="width:auto">${[1, 2].map(n => `<option ${n === (taskView.rounds || 1) ? 'selected' : ''}>${n}</option>`).join('')}</select>
+    <p class="hint">Team on this task: ${['pm', ...team].map(k => esc(roleName(k))).join(', ')}. The PM decides who actually gets a part.</p>
+    ${past.length ? `<h3>Past tasks</h3><ul class="ml">${past.map(t => `<li><a href="#" data-act="viewtask" data-id="${t.id}">${esc(t.text.slice(0, 70))}</a><span class="meta">${new Date(t.ts).toLocaleDateString()}${t.status !== 'done' ? ' · stopped' : ''}</span></li>`).join('')}</ul>` : ''}
+  </div>
+  <div class="pf"><button class="b pri" data-act="starttask" ${S.roles.pm.modelId ? '' : 'disabled'}>Hand it to the team</button></div>`;
+}
+
+function taskBody(t, live) {
+  let h = '';
+  if (t.imageNote) h += `<details><summary>What the team saw in your image</summary><div class="md">${md(t.imageNote)}</div></details>`;
+  if (t.plan) h += `<h3>The PM's plan</h3>${t.plan.goal ? `<p class="hint" style="margin-top:0">${esc(t.plan.goal)}</p>` : ''}<ul class="ml">${t.plan.assignments.map(a => `<li><span><b>${esc(roleName(a.role))}</b><br><span class="src">${esc(a.task)}</span></span></li>`).join('')}</ul>`;
+  const work = live ? Object.values(live.work) : t.work;
+  if (work.length) h += `<h3>Their work</h3>` + work.map(w => `<details data-id="w-${w.key}" ${live && !w.done ? 'open' : ''}><summary>${esc(roleName(w.key))} · <span class="src">${esc(w.model)}</span> ${w.error ? '<span class="no">· couldn\'t finish</span>' : live && !w.done ? '<span class="dots">working<b>.</b><b>.</b><b>.</b></span>' : ''}</summary>
+      <p class="hint">${esc(w.assignment)}</p>${w.error ? `<p class="no">${esc(w.error)}</p>` : `<div class="md">${w.content ? md(w.content) : ''}</div>`}</details>`).join('');
+  const turns = (t.turns || []).filter(x => x.kind !== 'final');
+  const liveTurn = live?.turn && live.turn.kind !== 'final' ? live.turn : null;
+  if (turns.length || liveTurn) h += `<h3>The meeting</h3><div class="log">${turns.map(x => turnHtml(x)).join('')}${liveTurn ? turnHtml(liveTurn, true) : ''}</div>`;
+  const final = t.final || (live?.turn?.kind === 'final' ? live.turn.content : '');
+  if (final || live?.turn?.kind === 'final') h += `<h3>Final answer</h3><div class="m sum" style="max-width:100%"><b>PM · for you</b><div class="md">${final ? md(final) : '<span class="dots">writing<b>.</b><b>.</b><b>.</b></span>'}</div></div>`;
+  if (t.error) h += `<div class="m err" style="margin-top:10px"><b>Problem</b>${esc(t.error)}</div>`;
+  return h;
+}
+
+function liveTaskView() {
+  const r = taskRun;
+  return `${head('Task · in progress', r.text.slice(0, 80) + (r.text.length > 80 ? '…' : ''), `<p class="kick">${esc(PHASES[r.phase] || 'Starting…')}</p>`)}
+    <div class="pb">${r.note ? `<p class="hint no">${esc(r.note)}</p>` : ''}${taskBody(r, r)}</div>
+    <div class="pf"><button class="b ghost" data-act="stoptask">Stop</button></div>`;
+}
+
+async function attachImage(file) {
+  if (!file || !file.type.startsWith('image/')) return toast('That file is not an image.', true);
+  try {
+    const bmp = await createImageBitmap(file);
+    const scale = Math.min(1, 1280 / Math.max(bmp.width, bmp.height));
+    const c = document.createElement('canvas'); c.width = Math.round(bmp.width * scale); c.height = Math.round(bmp.height * scale);
+    c.getContext('2d').drawImage(bmp, 0, 0, c.width, c.height);
+    taskImage = c.toDataURL('image/jpeg', .85);
+    render();
+  } catch { toast("Couldn't read that image.", true); }
+}
+
+let taskRenderT = 0;
+function renderTaskSoon() { if (cur !== 'task') return; if (performance.now() - taskRenderT > 300) { taskRenderT = performance.now(); render(); } else { clearTimeout(renderTaskSoon.t); renderTaskSoon.t = setTimeout(renderTaskSoon, 320); } }
+
+async function startTask() {
+  const text = $('#tasktext')?.value.trim() || '';
+  if (!text && !taskImage) return toast('Describe the task first.', true);
+  if (meetRun || taskRun) return toast('The team is busy. Wait for the current job to finish.', true);
+  const busy = S.roleOrder.find(k => pending[k]);
+  if (busy) return toast(`${roleName(busy)} is mid-reply. Try again in a moment.`, true);
+  taskView.rounds = Number($('#taskrounds')?.value) || 1;
+  const ctl = new AbortController();
+  taskRun = { text: text || '(image)', phase: null, plan: null, work: {}, turns: [], turn: null, final: '', abort: ctl, imageNote: '' };
+  const r = taskRun;
+  const image = taskImage;
+  $('#tasktext').value = ''; taskImage = null;
+  render(true);
+  const pm = 'pm';
+  try {
+    await stream('/api/task', { text, image, rounds: taskView.rounds }, ev => {
+      if (ev.type === 'phase') {
+        r.phase = ev.phase;
+        if (ev.phase === 'plan') office.say(pm, 'Let me split this up…', 3);
+        if (ev.phase === 'meeting') { office.setMeetingSign(r.text, 'Task review · PM chairs'); office.startMeeting(ev.attendees); }
+      } else if (ev.type === 'note') r.note = ev.text;
+      else if (ev.type === 'work-start') {
+        if (ev.kind === 'work') r.work[ev.key] = { key: ev.key, model: ev.model, assignment: ev.assignment, content: '', done: false };
+        r.liveKey = ev.key; r.liveKind = ev.kind; r.buf = r.buf || {}; r.buf[ev.key] = '';
+        office.setWorking(ev.key, 'thinking');
+      } else if (ev.type === 'delta') {
+        const k = ev.key;
+        if (r.turn && r.turn.key === k) { r.turn.content += ev.text; office.live(k, r.turn.content); }
+        else if (r.work[k] && !r.work[k].done) { r.work[k].content += ev.text; office.live(k, r.work[k].content); }
+        else { r.buf[k] = (r.buf[k] || '') + ev.text; } // planning JSON / image notes: robots just "type"
+        office.setWorking(k, 'typing');
+      } else if (ev.type === 'work-end') {
+        office.setWorking(ev.key, null); office.live(ev.key, '');
+        if (ev.kind === 'work') { Object.assign(r.work[ev.key], { done: true, content: ev.content, error: ev.error }); office.say(ev.key, ev.error ? 'I got stuck on this one…' : 'My part is done!', 3); }
+        if (ev.kind === 'look') { r.imageNote = ev.content; office.say(ev.key, 'I described the image for everyone.', 3); }
+      } else if (ev.type === 'plan') {
+        r.plan = ev.plan;
+        office.say(pm, `Assigned ${ev.plan.assignments.length} part${ev.plan.assignments.length === 1 ? '' : 's'}. Go!`, 4);
+      } else if (ev.type === 'turn') { r.turn = { key: ev.key, name: ev.name, model: ev.model, kind: ev.kind, content: '' }; office.setWorking(ev.key, 'thinking'); }
+      else if (ev.type === 'turn-end') {
+        const t = r.turn; r.turn = null; office.setWorking(t.key, null); office.live(t.key, '');
+        if (t.kind === 'final') r.final = t.content; else r.turns.push(t);
+        office.say(t.key, t.kind === 'final' ? 'Here is your answer!' : shortLine(t.content), 4);
+      } else if (ev.type === 'error') r.error = ev.message;
+      else if (ev.type === 'done') { (S.tasks ||= []).push(ev.task); if (ev.task.turns.length) refreshState().catch(() => {}); viewTask = ev.task.id; }
+      renderTaskSoon();
+    }, ctl.signal);
+  } catch (e) { if (e.name !== 'AbortError') { toast(e.message, true); r.error = e.message; } }
+  taskRun = null;
+  for (const k of S.roleOrder) { office.setWorking(k, null); office.live(k, ''); }
+  office.endMeeting(); backupSoon();
+  if (!viewTask && r.error) { toast(r.error, true); }
+  if (cur === 'task') render(true);
+  if (viewTask && cur !== 'task') toast('Your task is done. Open "New task" to read the answer.');
+}
+
 /* ---------- events ---------- */
 panel.addEventListener('click', async e => {
   const t = e.target.closest('[data-act]'); if (!t || t.tagName === 'SELECT' || t.tagName === 'FORM') return;
@@ -403,6 +531,13 @@ panel.addEventListener('click', async e => {
     else if (act === 'resetprompt') { await refreshState(await api('PATCH', `/api/roles/${cur}`, { prompt: S.roles[cur].defaultPrompt })); toast('Back to the default instructions'); render.skipPrompt = true; render(); }
     else if (act === 'toggle') { const c = meetView.chosen; c.has(t.dataset.k) ? c.delete(t.dataset.k) : c.add(t.dataset.k); render(); }
     else if (act === 'startmeet') startMeeting();
+    else if (act === 'starttask') startTask();
+    else if (act === 'stoptask') taskRun?.abort.abort();
+    else if (act === 'viewtask') { viewTask = t.dataset.id; render(); }
+    else if (act === 'backtask') { viewTask = null; render(); }
+    else if (act === 'rmimg') { taskImage = null; render(); }
+    else if (act === 'copyfinal') { const tk = (S.tasks || []).find(x => x.id === viewTask); await navigator.clipboard.writeText(tk?.final || ''); toast('Answer copied'); }
+    else if (act === 'deltask') { if (confirm('Delete this task?')) { await refreshState(await api('DELETE', `/api/tasks/${t.dataset.id}`)); viewTask = null; render(); } }
     else if (act === 'stopmeet') meetRun?.abort.abort();
     else if (act === 'viewmeet') { viewMeeting = t.dataset.id; render(true); }
     else if (act === 'backmeet') { viewMeeting = null; render(); }
@@ -424,6 +559,8 @@ panel.addEventListener('click', async e => {
 });
 panel.addEventListener('change', e => {
   const t = e.target;
+  if (t.id === 'taskimg') { attachImage(t.files[0]); return; }
+  if (t.id === 'taskrounds') { taskView.rounds = Number(t.value); return; }
   if (t.dataset.act === 'forward' && t.value) forward(cur, t.dataset.msg, t.value);
   else if (t.id === 'catfree') { catFree = t.checked; render(); }
   else if (t.id === 'rounds') meetView.rounds = Number(t.value);
@@ -444,6 +581,8 @@ panel.addEventListener('click', e => { const b = e.target.closest('.cp'); if (b)
 addEventListener('keydown', e => { if (e.key === 'Escape') close(); });
 
 $('#meetBtn').onclick = () => open('meet');
+$('#taskBtn').onclick = () => { if (!taskRun) viewTask = null; open('task'); };
+panel.addEventListener('paste', e => { if (e.target.id !== 'tasktext') return; const f = [...(e.clipboardData?.files || [])].find(f => f.type.startsWith('image/')); if (f) { e.preventDefault(); attachImage(f); } });
 $('#lobbyBtn').onclick = () => { open('lobby'); loadCatalog(); };
 $('#setBtn').onclick = async () => { open('settings'); status = await api('GET', '/api/status').catch(() => null); if (cur === 'settings') render(); };
 $('#camBtn').onclick = () => office.home();

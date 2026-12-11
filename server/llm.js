@@ -41,6 +41,9 @@ export async function streamChat(entry, messages, onDelta, signal) {
   if (entry.provider === 'ollama') {
     // Thinking models (qwen3, deepseek-r1) are told not to think out loud: much faster on a laptop.
     // Any <think> block that still comes through is hidden from the reply.
+    messages = messages.map(m => Array.isArray(m.content)
+      ? { role: m.role, content: m.content.filter(p => p.type === 'text').map(p => p.text).join('\n\n'), images: m.content.filter(p => p.type === 'image_url').map(p => p.image_url.url.replace(/^data:[^,]+,/, '')) }
+      : m);
     const call = think => fetch(`${ollamaUrl()}/api/chat`, {
       method: 'POST', signal,
       headers: { 'content-type': 'application/json' },
@@ -125,6 +128,7 @@ export async function openrouterCatalog() {
       outPrice: Number(m.pricing?.completion) * 1e6,
       context: m.context_length,
       created: m.created,
+      vision: (m.architecture?.input_modalities || []).includes('image'),
     }))
     .sort((a, b) => b.created - a.created);
   orCache = { at: Date.now(), list };
@@ -157,4 +161,12 @@ export async function ollamaPull(model, onProgress, signal) {
     if (j.error) throw new Error(`Ollama: ${j.error}`);
     onProgress(j);
   }, signal);
+}
+
+// Can this model look at images?
+const OLLAMA_VISION = /llava|gemma3|vision|vl\b|-vl|minicpm-v|moondream|bakllava|qwen2\.5vl|llama4/i;
+export async function canSee(entry) {
+  if (!entry) return false;
+  if (entry.provider === 'ollama') return OLLAMA_VISION.test(entry.model);
+  try { return !!(await openrouterCatalog()).find(m => m.model === entry.model)?.vision; } catch { return false; }
 }

@@ -5,6 +5,7 @@ import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
 import { ROOT, loadEnv, saveEnv, getState, save, newId, modelById, roleOfModel, defaultPrompt, resetState, syncOllama, importState } from './store.js';
+import { checkTask, runTask } from './task.js';
 import { HOSTED, lockOn, isAuthed, login, allowedOrigin } from './auth.js';
 import { streamChat, openrouterCatalog, ollamaCatalog, hasKey, ollamaUrl, checkKey, notReady, ollamaPull } from './llm.js';
 import { ROLE_ORDER, SUGGESTED_OLLAMA } from './defaults.js';
@@ -25,9 +26,9 @@ const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '
 /* ---------- helpers ---------- */
 const send = (res, code, body) => { res.writeHead(code, { 'content-type': 'application/json' }); res.end(JSON.stringify(body)); };
 const fail = (res, code, message) => send(res, code, { error: message });
-async function readBody(req) {
+async function readBody(req, limit = 2e6) {
   let raw = '';
-  for await (const c of req) { raw += c; if (raw.length > 2e6) throw new Error('Request too large'); }
+  for await (const c of req) { raw += c; if (raw.length > limit) throw new Error('Request too large. If you attached an image, try a smaller one.'); }
   return raw ? JSON.parse(raw) : {};
 }
 function serveFile(res, base, rel) {
@@ -54,6 +55,7 @@ function publicState() {
     roleOrder: ROLE_ORDER,
     lobby: s.lobby,
     meetings: s.meetings.slice(-20).map(m => ({ ...m })),
+    tasks: (s.tasks || []).slice(-20),
     createdAt: s.createdAt, savedAt: s.savedAt,
     settings: settingsInfo(),
   };
@@ -253,6 +255,19 @@ async function api(req, res, url) {
 
   if ((m = p.match(/^\/api\/chat\/(\w+)$/)) && M === 'POST') return chat(req, res, m[1]);
   if (p === '/api/meeting' && M === 'POST') return meeting(req, res);
+
+  if (p === '/api/task' && M === 'POST') {
+    const body = await readBody(req, 12e6);
+    const why = checkTask(body);
+    if (why) return fail(res, 400, why);
+    const stream = openStream(req, res);
+    await runTask(body, stream, latestNotes);
+    return stream.end();
+  }
+  if ((m = p.match(/^\/api\/tasks\/(\w+)$/)) && M === 'DELETE') {
+    s.tasks = (s.tasks || []).filter(x => x.id !== m[1]); save();
+    return send(res, 200, publicState());
+  }
 
   if (p === '/api/ollama/pull' && M === 'POST') {
     const { model } = await readBody(req);

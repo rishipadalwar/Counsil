@@ -26,6 +26,7 @@ Install [Ollama](https://ollama.com) and its models join the lobby automatically
 
 ## How to use it
 
+- **Give the team a task:** click "New task", describe what you need and optionally attach or paste an image. The PM (the manager) splits it into parts and assigns them. Each role works on its part at its desk, then they all walk to the meeting room by themselves to debate and refine the work, and the PM hands you one final answer. If some models can't see images, a model that can describes the image for them first.
 - **Chat:** click a cabin. Each role has its own instructions (editable under "Role instructions") and its own chat history.
 - **Hand off:** under any reply, pick "Hand to…" to send it to another role. Their robot walks over.
 - **Meetings:** click "Call a meeting", write a topic, pick who attends and how many rounds. Everyone sees what the others said; the PM closes with a decision, action items and open questions. Every role then sees the latest meeting notes in its chats.
@@ -39,6 +40,8 @@ Everything (who sits where, chats, meetings) is saved in `data/state.json`, whic
 server/index.js     local web server and API (chat, meetings, lobby, settings)
 server/llm.js       OpenRouter and Ollama streaming
 server/store.js     saves state to data/state.json and the key to .env
+server/task.js      the task workflow: plan, work, meeting, final answer
+server/auth.js      password lock for the online version
 server/defaults.js  starting roles, prompts and models
 public/office.js    the three.js office, robots and animation
 public/app.js       side panels and wiring
