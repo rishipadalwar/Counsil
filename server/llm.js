@@ -5,7 +5,7 @@ const OR_BASE = (process.env.OPENROUTER_BASE_URL || 'https://openrouter.ai/api/v
 export const ollamaUrl = () => (process.env.OLLAMA_URL || 'http://localhost:11434').replace(/\/+$/, '');
 export const hasKey = () => !!(process.env.OPENROUTER_API_KEY || '').trim();
 // Why a model can't be used right now, or null if it can.
-export const notReady = entry => entry.provider === 'openrouter' && !hasKey() ? `${entry.label} is a cloud model from OpenRouter, which needs a key in Settings. Or seat a local Ollama model at this desk instead.` : null;
+export const notReady = entry => entry.provider === 'openrouter' && !hasKey() ? 'No OpenRouter key yet. Open Settings (top left) and paste your key.' : null;
 
 async function readLines(res, onLine, signal) {
   const reader = res.body.getReader();
@@ -70,7 +70,7 @@ export async function streamChat(entry, messages, onDelta, signal) {
   }
 
   /* ---------- OpenRouter (optional, for cloud models) ---------- */
-  if (!hasKey()) throw new Error(`${entry.label} is a cloud model from OpenRouter, which needs a key in Settings. Or seat a local Ollama model at this desk instead.`);
+  if (!hasKey()) throw new Error('No OpenRouter key yet. Open Settings (top left) and paste your key.');
   const res = await fetch(`${OR_BASE}/chat/completions`, {
     method: 'POST', signal,
     headers: {

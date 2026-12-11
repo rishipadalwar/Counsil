@@ -4,43 +4,32 @@ A 3D AI office that runs on your own computer. Each room is a role (Researcher, 
 
 ## Run it
 
-You need [Node.js](https://nodejs.org) 20 or newer and [Ollama](https://ollama.com), which runs the AI models on your own PC for free.
+You need [Node.js](https://nodejs.org) 20 or newer.
 
-1. Install Ollama (Linux):
+```bash
+npm install
+npm start
+```
 
-   ```bash
-   curl -fsSL https://ollama.com/install.sh | sh
-   ```
+Then open http://localhost:4747.
 
-2. Download a starter team (about 13 GB):
+The first time, the Settings panel opens and asks for an **OpenRouter key**. One key reaches Claude, GPT, Gemini, DeepSeek and hundreds more:
 
-   ```bash
-   ollama pull qwen3:8b
-   ollama pull qwen2.5-coder:7b
-   ollama pull gemma3:4b
-   ```
+1. Sign in at https://openrouter.ai/keys and add a little credit. Models marked "free" work without credit but are rate-limited.
+2. Create a key and paste it into Settings in the app.
 
-3. Start Counsil:
+The key is saved in `.env` in this folder. `.env` is in `.gitignore`, so it is never committed.
 
-   ```bash
-   npm install
-   npm start
-   ```
+### Local models (optional)
 
-4. Open http://localhost:4747. Your installed models are seated at the desks automatically: coding models go to Developer and Tester, all-rounders to PM, Reviewer and Researcher, and Gemma to Designer. You can also download more models from the lobby.
-
-If you have an NVIDIA graphics card, install its driver (`sudo ubuntu-drivers install` on Ubuntu, then reboot) so Ollama can use it. Replies are many times faster than on the CPU.
-
-### Cloud models (optional)
-
-To add cloud models such as Gemini, GPT or Claude, get a key at https://openrouter.ai/keys and paste it into Settings in the app. Then hire them from the lobby's "Cloud" tab. The key is saved in `.env`, which is git-ignored and never committed.
+Install [Ollama](https://ollama.com) and its models join the lobby automatically. You can also download Ollama models from the lobby's "On this PC" tab. They're free and unlimited, but slow without a good graphics card.
 
 ## How to use it
 
 - **Chat:** click a cabin. Each role has its own instructions (editable under "Role instructions") and its own chat history.
 - **Hand off:** under any reply, pick "Hand to…" to send it to another role. Their robot walks over.
 - **Meetings:** click "Call a meeting", write a topic, pick who attends and how many rounds. Everyone sees what the others said; the PM closes with a decision, action items and open questions. Every role then sees the latest meeting notes in its chats.
-- **Swap models:** open the Lobby to download local models or hire cloud ones, then drag a name onto any cabin, or use "Swap the model at this desk" inside a cabin.
+- **Swap models:** open the Lobby to hire models (searchable, with prices), then drag a name onto any cabin, or use "Swap the model at this desk" inside a cabin.
 
 Everything (who sits where, chats, meetings) is saved in `data/state.json`, which is also git-ignored.
 

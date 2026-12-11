@@ -11,7 +11,7 @@ let cur = null;          // open panel: role key | 'meet' | 'lobby' | 'settings'
 const pending = {};      // role key -> { text, from, abort }
 let meetRun = null;      // live meeting { meeting, turns, live, abort }
 let viewMeeting = null;  // id of a past meeting being viewed
-let catalog = null, catQuery = '', catSrc = 'ollama', catFree = false;
+let catalog = null, catQuery = '', catSrc = 'openrouter', catFree = false;
 let status = null;
 
 /* ---------- api ---------- */
@@ -176,7 +176,7 @@ function turnHtml(t, live) {
 function lobbyView() {
   const rows = S.lobby.map(m => { const s = seatedRole(m.id); return `<li>${dotFor(m)}<span class="chip" draggable="true" data-model="${m.id}" style="border:0;padding:0;min-height:0">${esc(m.label)}</span>
     <span class="meta">${s ? esc(roleName(s)) + ' desk' : 'waiting'} · ${m.provider === 'ollama' ? 'local' : 'OpenRouter'}</span>${s ? '' : `<button class="b sm ghost" data-act="fire" data-id="${m.id}" title="Remove from the lobby">Let go</button>`}</li>`; }).join('');
-  const tabs = `<div class="row" style="margin-bottom:8px"><button class="chip ${catSrc === 'ollama' ? 'on' : ''}" data-act="src" data-src="ollama">On this PC (Ollama)</button><button class="chip ${catSrc === 'openrouter' ? 'on' : ''}" data-act="src" data-src="openrouter">Cloud (OpenRouter)</button></div>`;
+  const tabs = `<div class="row" style="margin-bottom:8px"><button class="chip ${catSrc === 'openrouter' ? 'on' : ''}" data-act="src" data-src="openrouter">Cloud (OpenRouter)</button><button class="chip ${catSrc === 'ollama' ? 'on' : ''}" data-act="src" data-src="ollama">On this PC (Ollama)</button></div>`;
   let list = '';
   if (!catalog) list = `<p class="hint">Loading models…</p>`;
   else if (catSrc === 'ollama') list = ollamaHire();
@@ -186,7 +186,7 @@ function lobbyView() {
     const q = catQuery.toLowerCase().split(/\s+/).filter(Boolean);
     if (q.length) src = src.filter(m => q.every(w => (m.model + ' ' + m.label).toLowerCase().includes(w)));
     const shown = src.slice(0, 60);
-    list = `${S.settings.hasKey ? '' : `<p class="hint">Cloud models need an OpenRouter key, added in <a href="#" data-act="open" data-k="settings">Settings</a>. You can hire them now, but they'll only reply once the key is in.</p>`}
+    list = `${S.settings.hasKey ? '' : `<p class="hint">Add your OpenRouter key in <a href="#" data-act="open" data-k="settings">Settings</a> first. You can hire models now, but they'll only reply once the key is in.</p>`}
       <div class="row"><input type="search" id="catq" placeholder="Search, e.g. claude, gemini flash, gpt" value="${esc(catQuery)}" style="flex:1"></div>
       <label class="row hint" style="margin:8px 0"><input type="checkbox" id="catfree" ${catFree ? 'checked' : ''}> Free models only</label>
       ${catalog.openrouterError ? `<p class="hint no">${esc(catalog.openrouterError)}</p>` : `<ul class="ml">${shown.map(m => `<li>${dotFor(m)}<span><b>${esc(m.label)}</b><br><span class="src">${esc(m.model)}</span></span><span class="meta">${price(m)}</span><button class="b sm" data-act="hire" data-p="${m.provider}" data-m="${esc(m.model)}" data-l="${esc(m.label)}">Hire</button></li>`).join('') || '<li class="hint">No matches.</li>'}</ul>
@@ -195,7 +195,7 @@ function lobbyView() {
   }
   return `${head('Room', 'Model lobby', `<p class="hint" style="margin:0">Everyone you've hired. Drag a name onto a cabin in the office to seat them there.</p>`)}
   <div class="pb">
-    <ul class="ml">${rows || '<li class="hint">Nobody yet. Download a model below.</li>'}</ul>
+    <ul class="ml">${rows || '<li class="hint">Nobody yet. Hire a model below.</li>'}</ul>
     <h3>Hire a model</h3>
     ${tabs}${list}
   </div>`;
@@ -219,22 +219,24 @@ function ollamaHire() {
 
 function settingsView() {
   const st = S.settings;
-  const keyLine = st.hasKey ? `<span class="ok">Key saved</span> <span class="src">(${esc(st.keyHint)})</span>` : `<span class="src">none</span>`;
+  const keyLine = st.hasKey ? `<span class="ok">Key saved</span> <span class="src">(${esc(st.keyHint)})</span>` : `<span class="no">No key yet</span>`;
   const usage = status?.key ? `<p class="hint">Spent so far on this key: $${(status.key.usage || 0).toFixed(2)}${status.key.limit ? ` of a $${status.key.limit} limit` : ''}.</p>` : '';
-  const ol = status ? (status.ollamaOnline ? `<span class="ok">running, ${status.ollamaModels} model${status.ollamaModels === 1 ? '' : 's'}</span>` : '<span class="no">not running</span>') : '';
+  const ol = status ? (status.ollamaOnline ? `<span class="ok">running, ${status.ollamaModels} model${status.ollamaModels === 1 ? '' : 's'}</span>` : '<span class="src">not running</span>') : '';
   return `${head('Setup', 'Settings')}
   <div class="pb">
-    <h3 style="margin-top:0">Local models (Ollama) · ${ol}</h3>
-    <p class="hint" style="margin-top:0">Counsil runs models on your own PC through Ollama: free, private, no account needed.${status && !status.ollamaOnline ? ` Install it with <code>curl -fsSL https://ollama.com/install.sh | sh</code>, or start it with <code>ollama serve</code>.` : ''} Download models from the <a href="#" data-act="open" data-k="lobby">lobby</a>.</p>
-    <label class="f" for="olurl">Ollama address</label>
-    <input type="text" id="olurl" value="${esc(st.ollamaUrl)}">
-    <h3>Cloud models (optional) · OpenRouter key: ${keyLine}</h3>
-    <p class="hint" style="margin-top:0">Add a key from <a href="https://openrouter.ai/keys" target="_blank" rel="noopener">openrouter.ai/keys</a> if you also want cloud models like Gemini, GPT or Claude. Paste it here yourself, never in a chat. It's saved in the git-ignored <code>.env</code> file and the page never sees it.</p>
+    ${st.hasKey ? '' : `<p>Counsil needs an <b>OpenRouter</b> key to talk to models. One key reaches Claude, GPT, Gemini, DeepSeek and hundreds more, and you pay per use.</p>
+      <ol class="hint" style="padding-left:1.2em"><li>Sign in at <a href="https://openrouter.ai/keys" target="_blank" rel="noopener">openrouter.ai/keys</a>.</li><li>Add a few dollars of credit under Credits. Models marked "free" work without credit, but they're rate-limited.</li><li>Create a key and paste it below. Paste it only here, never in a chat.</li></ol>`}
+    <label class="f" for="orkey">OpenRouter API key · ${keyLine}</label>
     <input type="password" id="orkey" autocomplete="off" placeholder="${st.hasKey ? 'Paste a new key to replace it' : 'sk-or-…'}">
     ${usage}
+    <p class="hint">It's saved in the <code>.env</code> file in your Counsil folder, which git ignores, so it won't be pushed to GitHub. The page itself never sees it.</p>
+    <h3>Local models (optional) · Ollama ${ol}</h3>
+    <p class="hint" style="margin-top:0">If you install <a href="https://ollama.com" target="_blank" rel="noopener">Ollama</a>, models on your own PC show up in the lobby too: free and unlimited, but slower without a strong graphics card.</p>
+    <label class="f" for="olurl">Ollama address</label>
+    <input type="text" id="olurl" value="${esc(st.ollamaUrl)}">
     <div class="row" style="margin-top:12px"><button class="b pri" data-act="savesettings">Save</button></div>
     <h3>Start over</h3>
-    <p class="hint">Empties the desks and deletes all chats and meetings, then seats your local models again. Your key stays.</p>
+    <p class="hint">Puts the default team back and deletes all chats and meetings. Your key stays.</p>
     <button class="b warn" data-act="reset">Reset the office</button>
   </div>`;
 }
@@ -405,8 +407,8 @@ try {
   $('#load').remove();
   const last = S.meetings.at(-1);
   if (last) office.setMeetingSign(last.topic, 'Last meeting · notes shared with the team');
-  // First run: nobody hired yet, so show where to get local models.
-  if (!S.lobby.length) open('lobby');
+  // First run: no key yet, so show where to add one.
+  if (!S.settings.hasKey) { open('settings'); status = await api('GET', '/api/status').catch(() => null); render(); }
   // Models pulled in a terminal show up when you come back to the tab.
   addEventListener('focus', async () => { if (meetRun || Object.keys(pending).length) return; const n = S.lobby.length; await refreshState().catch(() => {}); if (S.lobby.length !== n && cur) { catalog = null; loadCatalog(); render(); } });
 } catch (e) {

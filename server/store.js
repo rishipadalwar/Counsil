@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
-import { ROLES, ROLE_ORDER, ROLE_PREFS } from './defaults.js';
+import { ROLES, ROLE_ORDER, ROLE_PREFS, DEFAULT_LOBBY } from './defaults.js';
 
 export const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const DATA_DIR = path.join(ROOT, 'data');
@@ -41,15 +41,19 @@ export function saveEnv(updates) {
 
 /* ---------- state ---------- */
 function freshState() {
-  // Desks start empty; syncOllama() seats your installed local models.
+  // The starting team runs on OpenRouter. Local Ollama models join the lobby when installed.
+  const lobby = DEFAULT_LOBBY.map(m => ({ id: newId(), provider: 'openrouter', model: m.model, label: m.label }));
   const roles = {};
-  for (const k of ROLE_ORDER) roles[k] = { name: ROLES[k].name, job: ROLES[k].job, prompt: ROLES[k].prompt, modelId: null, history: [] };
-  return { version: 2, roles, lobby: [], meetings: [], seenOllama: [] };
+  for (const k of ROLE_ORDER) {
+    const seat = DEFAULT_LOBBY.findIndex(m => m.role === k);
+    roles[k] = { name: ROLES[k].name, job: ROLES[k].job, prompt: ROLES[k].prompt, modelId: lobby[seat]?.id || null, history: [] };
+  }
+  return { version: 3, roles, lobby, meetings: [], seenOllama: [] };
 }
 
 // Keeps the office in step with the models installed in Ollama:
-// new installs join the lobby, and empty desks (or desks whose cloud model can't run without a key) get the best local match.
-export function syncOllama(installed, openrouterReady) {
+// new installs join the lobby, and empty desks (or desks whose local model was deleted) get the best local match.
+export function syncOllama(installed) {
   const s = getState();
   if (!installed.length) return false;
   let changed = false;
@@ -61,9 +65,8 @@ export function syncOllama(installed, openrouterReady) {
   };
   for (const k of ROLE_ORDER) {
     const cur = s.lobby.find(m => m.id === s.roles[k].modelId);
-    const stuck = cur && cur.provider === 'openrouter' && !openrouterReady;
     const gone = cur && cur.provider === 'ollama' && !names.includes(cur.model);
-    if (cur && !stuck && !gone) continue;
+    if (cur && !gone) continue;
     const model = best(k);
     // Reuse a waiting robot running that model, or hire a new one.
     const seated = new Set(ROLE_ORDER.map(r => s.roles[r].modelId));

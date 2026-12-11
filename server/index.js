@@ -8,7 +8,7 @@ import { streamChat, openrouterCatalog, ollamaCatalog, hasKey, ollamaUrl, checkK
 import { ROLE_ORDER, SUGGESTED_OLLAMA } from './defaults.js';
 
 // Pick up newly installed Ollama models and seat them at empty desks.
-async function sync() { const ol = await ollamaCatalog(); syncOllama(ol.list, hasKey()); return ol; }
+async function sync() { const ol = await ollamaCatalog(); syncOllama(ol.list); return ol; }
 
 loadEnv();
 const PORT = Number(process.env.PORT) || 4747;
@@ -283,5 +283,6 @@ server.listen(PORT, HOST, () => {
   console.log(`\n  Counsil is open at http://localhost:${PORT}\n`);
   sync().then(ol => console.log(ol.online
     ? `  Ollama is running with ${ol.list.length} model${ol.list.length === 1 ? '' : 's'}.\n`
-    : `  Ollama isn't running at ${ollamaUrl()}. Install it from https://ollama.com, or start it with "ollama serve".\n`));
+    : ''));
+  if (!hasKey()) console.log('  No OpenRouter key yet: paste one in the app\'s Settings panel.\n');
 });

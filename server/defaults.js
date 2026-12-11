@@ -56,3 +56,16 @@ export const SUGGESTED_OLLAMA = [
   { model: 'mistral', size: '4.1 GB', note: 'Mistral 7B, quick general model' },
   { model: 'phi4', size: '9.1 GB', note: 'Microsoft, strong reasoning, needs 16 GB RAM' },
 ];
+
+// Starting staff (OpenRouter ids). Hire or fire more from the lobby in the app.
+export const DEFAULT_LOBBY = [
+  { model: 'google/gemini-4-hydrogen', label: 'Gemini 4 Hydrogen', role: 'research' },
+  { model: 'anthropic/claude-sonnet-5.5', label: 'Claude Sonnet 5.5', role: 'dev' },
+  { model: 'deepseek/deepseek-v4.1-flash', label: 'DeepSeek V4.1 Flash', role: 'test' },
+  { model: 'qwen/qwen4-max', label: 'Qwen4 Max', role: 'design' },
+  { model: 'moonshotai/kimi-k3.1-pro', label: 'Kimi K3.1 Pro', role: 'review' },
+  { model: 'openai/gpt-6.1-terra', label: 'GPT-6.1 Terra', role: 'pm' },
+  { model: 'anthropic/claude-haiku-5.5', label: 'Claude Haiku 5.5' },
+  { model: 'google/gemma-4-31b-it:free', label: 'Gemma 4 31B (free)' },
+  { model: 'nvidia/nemotron-3.5-lightning:free', label: 'Nemotron 3.5 Lightning (free)' },
+];
