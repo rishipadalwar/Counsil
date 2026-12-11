@@ -3,9 +3,12 @@
 import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
-import { ROOT, loadEnv, saveEnv, getState, save, newId, modelById, roleOfModel, defaultPrompt, resetState } from './store.js';
-import { streamChat, openrouterCatalog, ollamaCatalog, hasKey, ollamaUrl, checkKey, notReady } from './llm.js';
-import { ROLE_ORDER } from './defaults.js';
+import { ROOT, loadEnv, saveEnv, getState, save, newId, modelById, roleOfModel, defaultPrompt, resetState, syncOllama } from './store.js';
+import { streamChat, openrouterCatalog, ollamaCatalog, hasKey, ollamaUrl, checkKey, notReady, ollamaPull } from './llm.js';
+import { ROLE_ORDER, SUGGESTED_OLLAMA } from './defaults.js';
+
+// Pick up newly installed Ollama models and seat them at empty desks.
+async function sync() { const ol = await ollamaCatalog(); syncOllama(ol.list, hasKey()); return ol; }
 
 loadEnv();
 const PORT = Number(process.env.PORT) || 4747;
@@ -158,7 +161,7 @@ async function api(req, res, url) {
   const p = url.pathname;
   const M = req.method;
 
-  if (p === '/api/state' && M === 'GET') return send(res, 200, publicState());
+  if (p === '/api/state' && M === 'GET') { const ol = await sync(); return send(res, 200, { ...publicState(), ollamaOnline: ol.online }); }
 
   if (p === '/api/settings' && M === 'POST') {
     const { openrouterKey, ollamaUrl: ou } = await readBody(req);
@@ -185,8 +188,8 @@ async function api(req, res, url) {
   }
 
   if (p === '/api/catalog' && M === 'GET') {
-    const [or, ol] = await Promise.all([openrouterCatalog().catch(e => ({ error: e.message })), ollamaCatalog()]);
-    return send(res, 200, { openrouter: Array.isArray(or) ? or : [], openrouterError: or.error, ollama: ol.list, ollamaOnline: ol.online });
+    const [or, ol] = await Promise.all([openrouterCatalog().catch(e => ({ error: e.message })), sync()]);
+    return send(res, 200, { openrouter: Array.isArray(or) ? or : [], openrouterError: or.error, ollama: ol.list, ollamaOnline: ol.online, suggested: SUGGESTED_OLLAMA, state: publicState() });
   }
 
   if (p === '/api/lobby' && M === 'POST') {
@@ -235,6 +238,18 @@ async function api(req, res, url) {
   if ((m = p.match(/^\/api\/chat\/(\w+)$/)) && M === 'POST') return chat(req, res, m[1]);
   if (p === '/api/meeting' && M === 'POST') return meeting(req, res);
 
+  if (p === '/api/ollama/pull' && M === 'POST') {
+    const { model } = await readBody(req);
+    if (!/^[\w.\-/:]{1,100}$/.test(model || '')) return fail(res, 400, 'That doesn\'t look like an Ollama model name.');
+    const stream = openStream(req, res);
+    try {
+      await ollamaPull(model, p => stream.emit({ type: 'progress', status: p.status, completed: p.completed, total: p.total }), stream.signal);
+      await sync();
+      stream.emit({ type: 'done', state: publicState() });
+    } catch (e) { if (!stream.signal.aborted) stream.emit({ type: 'error', message: e.message }); }
+    return stream.end();
+  }
+
   if ((m = p.match(/^\/api\/meetings\/(\w+)$/)) && M === 'DELETE') {
     s.meetings = s.meetings.filter(x => x.id !== m[1]); save();
     return send(res, 200, publicState());
@@ -266,5 +281,7 @@ const server = http.createServer(async (req, res) => {
 server.listen(PORT, HOST, () => {
   getState();
   console.log(`\n  Counsil is open at http://localhost:${PORT}\n`);
-  if (!hasKey()) console.log('  No OpenRouter key yet: paste one in the app\'s Settings panel.\n');
+  sync().then(ol => console.log(ol.online
+    ? `  Ollama is running with ${ol.list.length} model${ol.list.length === 1 ? '' : 's'}.\n`
+    : `  Ollama isn't running at ${ollamaUrl()}. Install it from https://ollama.com, or start it with "ollama serve".\n`));
 });

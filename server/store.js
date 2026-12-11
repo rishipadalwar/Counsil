@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
-import { ROLES, ROLE_ORDER, DEFAULT_LOBBY } from './defaults.js';
+import { ROLES, ROLE_ORDER, ROLE_PREFS } from './defaults.js';
 
 export const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const DATA_DIR = path.join(ROOT, 'data');
@@ -41,13 +41,45 @@ export function saveEnv(updates) {
 
 /* ---------- state ---------- */
 function freshState() {
-  const lobby = DEFAULT_LOBBY.map(m => ({ id: newId(), provider: 'openrouter', model: m.model, label: m.label }));
+  // Desks start empty; syncOllama() seats your installed local models.
   const roles = {};
+  for (const k of ROLE_ORDER) roles[k] = { name: ROLES[k].name, job: ROLES[k].job, prompt: ROLES[k].prompt, modelId: null, history: [] };
+  return { version: 2, roles, lobby: [], meetings: [], seenOllama: [] };
+}
+
+// Keeps the office in step with the models installed in Ollama:
+// new installs join the lobby, and empty desks (or desks whose cloud model can't run without a key) get the best local match.
+export function syncOllama(installed, openrouterReady) {
+  const s = getState();
+  if (!installed.length) return false;
+  let changed = false;
+  s.seenOllama ||= [];
+  const names = installed.map(m => m.model);
+  const best = k => {
+    for (const p of ROLE_PREFS[k] || []) { const n = names.find(x => x.startsWith(p)); if (n) return n; }
+    return names[0];
+  };
   for (const k of ROLE_ORDER) {
-    const seat = DEFAULT_LOBBY.findIndex(m => m.role === k);
-    roles[k] = { name: ROLES[k].name, job: ROLES[k].job, prompt: ROLES[k].prompt, modelId: lobby[seat]?.id || null, history: [] };
+    const cur = s.lobby.find(m => m.id === s.roles[k].modelId);
+    const stuck = cur && cur.provider === 'openrouter' && !openrouterReady;
+    const gone = cur && cur.provider === 'ollama' && !names.includes(cur.model);
+    if (cur && !stuck && !gone) continue;
+    const model = best(k);
+    // Reuse a waiting robot running that model, or hire a new one.
+    const seated = new Set(ROLE_ORDER.map(r => s.roles[r].modelId));
+    let entry = s.lobby.find(m => m.provider === 'ollama' && m.model === model && !seated.has(m.id));
+    if (!entry) { entry = { id: newId(), provider: 'ollama', model, label: model }; s.lobby.push(entry); }
+    s.roles[k].modelId = entry.id;
+    changed = true;
   }
-  return { version: 1, roles, lobby, meetings: [] };
+  for (const n of names) {
+    if (s.seenOllama.includes(n)) continue;
+    s.seenOllama.push(n);
+    if (!s.lobby.some(m => m.provider === 'ollama' && m.model === n)) s.lobby.push({ id: newId(), provider: 'ollama', model: n, label: n });
+    changed = true;
+  }
+  if (changed) save();
+  return changed;
 }
 
 let state;

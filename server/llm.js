@@ -5,7 +5,7 @@ const OR_BASE = (process.env.OPENROUTER_BASE_URL || 'https://openrouter.ai/api/v
 export const ollamaUrl = () => (process.env.OLLAMA_URL || 'http://localhost:11434').replace(/\/+$/, '');
 export const hasKey = () => !!(process.env.OPENROUTER_API_KEY || '').trim();
 // Why a model can't be used right now, or null if it can.
-export const notReady = entry => entry.provider === 'openrouter' && !hasKey() ? 'No OpenRouter key yet. Open Settings (top left) and paste your key.' : null;
+export const notReady = entry => entry.provider === 'openrouter' && !hasKey() ? `${entry.label} is a cloud model from OpenRouter, which needs a key in Settings. Or seat a local Ollama model at this desk instead.` : null;
 
 async function readLines(res, onLine, signal) {
   const reader = res.body.getReader();
@@ -39,21 +39,38 @@ export async function streamChat(entry, messages, onDelta, signal) {
   const push = t => { if (t) { full += t; onDelta(t); } };
 
   if (entry.provider === 'ollama') {
-    const res = await fetch(`${ollamaUrl()}/api/chat`, {
+    // Thinking models (qwen3, deepseek-r1) are told not to think out loud: much faster on a laptop.
+    // Any <think> block that still comes through is hidden from the reply.
+    const call = think => fetch(`${ollamaUrl()}/api/chat`, {
       method: 'POST', signal,
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ model: entry.model, messages, stream: true }),
-    }).catch(e => { throw new Error(`Can't reach Ollama at ${ollamaUrl()}. Is it running? (${e.message})`); });
-    if (!res.ok) throw new Error(`Ollama: ${await errorText(res)}`);
+      body: JSON.stringify({ model: entry.model, messages, stream: true, keep_alive: '15m', options: { num_ctx: 8192 }, ...(think === false ? { think: false } : {}) }),
+    }).catch(e => { throw new Error(`Can't reach Ollama at ${ollamaUrl()}. Is it running? Start it with "ollama serve". (${e.message})`); });
+    let res = await call(false);
+    if (!res.ok) {
+      const err = await errorText(res);
+      if (/think/i.test(err)) res = await call(undefined);
+      else throw new Error(/not found/i.test(err) ? `Ollama doesn't have "${entry.model}" downloaded. Get it from the lobby, or run: ollama pull ${entry.model}` : `Ollama: ${err}`);
+      if (!res.ok) throw new Error(`Ollama: ${await errorText(res)}`);
+    }
+    let raw = '', shown = 0;
     await readLines(res, line => {
       const j = JSON.parse(line);
       if (j.error) throw new Error(`Ollama: ${j.error}`);
-      push(j.message?.content);
+      if (!j.message?.content) return;
+      raw += j.message.content;
+      // Hide <think>…</think>, including an unfinished one, and hold back a partial "<think" tag.
+      let visible = raw.replace(/<think>[\s\S]*?(<\/think>\s*|$)/g, '');
+      const cut = visible.lastIndexOf('<');
+      if (cut >= 0 && cut > visible.length - 8 && '<think>'.startsWith(visible.slice(cut))) visible = visible.slice(0, cut);
+      if (visible.length > shown) { push(visible.slice(shown)); shown = visible.length; }
     }, signal);
-    return full;
+    if (!full.trim()) throw new Error(`${entry.label} sent back an empty reply. Try again or pick another model.`);
+    return full.replace(/^\s+/, '');
   }
 
-  if (!hasKey()) throw new Error('No OpenRouter key yet. Open Settings (top left) and paste your key.');
+  /* ---------- OpenRouter (optional, for cloud models) ---------- */
+  if (!hasKey()) throw new Error(`${entry.label} is a cloud model from OpenRouter, which needs a key in Settings. Or seat a local Ollama model at this desk instead.`);
   const res = await fetch(`${OR_BASE}/chat/completions`, {
     method: 'POST', signal,
     headers: {
@@ -105,7 +122,7 @@ export async function ollamaCatalog() {
     const res = await fetch(`${ollamaUrl()}/api/tags`, { signal: AbortSignal.timeout(1500) });
     if (!res.ok) return { online: false, list: [] };
     const { models = [] } = await res.json();
-    return { online: true, list: models.map(m => ({ provider: 'ollama', model: m.name, label: m.name, inPrice: 0, outPrice: 0 })) };
+    return { online: true, list: models.map(m => ({ provider: 'ollama', model: m.name, label: m.name, inPrice: 0, outPrice: 0, size: m.size })) };
   } catch { return { online: false, list: [] }; }
 }
 
@@ -113,4 +130,17 @@ export async function checkKey(key) {
   const res = await fetch(`${OR_BASE}/key`, { headers: { authorization: `Bearer ${key}` } });
   if (!res.ok) throw new Error(res.status === 401 ? 'OpenRouter did not accept that key.' : `OpenRouter: ${await errorText(res)}`);
   return (await res.json()).data;
+}
+
+// Downloads a model into Ollama, reporting progress as { status, completed, total }.
+export async function ollamaPull(model, onProgress, signal) {
+  const res = await fetch(`${ollamaUrl()}/api/pull`, {
+    method: 'POST', signal, headers: { 'content-type': 'application/json' }, body: JSON.stringify({ model, stream: true }),
+  }).catch(e => { throw new Error(`Can't reach Ollama at ${ollamaUrl()}. Is it running? (${e.message})`); });
+  if (!res.ok) throw new Error(`Ollama: ${await errorText(res)}`);
+  await readLines(res, line => {
+    const j = JSON.parse(line);
+    if (j.error) throw new Error(`Ollama: ${j.error}`);
+    onProgress(j);
+  }, signal);
 }

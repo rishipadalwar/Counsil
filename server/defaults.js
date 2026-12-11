@@ -35,15 +35,24 @@ export const ROLES = {
   },
 };
 
-// Starting staff (OpenRouter ids). Hire or fire more from the lobby in the app.
-export const DEFAULT_LOBBY = [
-  { model: 'google/gemini-4-hydrogen', label: 'Gemini 4 Hydrogen', role: 'research' },
-  { model: 'anthropic/claude-sonnet-5.5', label: 'Claude Sonnet 5.5', role: 'dev' },
-  { model: 'deepseek/deepseek-v4.1-flash', label: 'DeepSeek V4.1 Flash', role: 'test' },
-  { model: 'qwen/qwen4-max', label: 'Qwen4 Max', role: 'design' },
-  { model: 'moonshotai/kimi-k3.1-pro', label: 'Kimi K3.1 Pro', role: 'review' },
-  { model: 'openai/gpt-6.1-terra', label: 'GPT-6.1 Terra', role: 'pm' },
-  { model: 'anthropic/claude-haiku-5.5', label: 'Claude Haiku 5.5' },
-  { model: 'mistralai/mistral-large-4-0', label: 'Mistral Large 4' },
-  { model: 'x-ai/grok-4.7', label: 'Grok 4.7' },
+// Which local (Ollama) models suit each desk, best first. Matched against the start of the model name.
+// When a desk is empty, Counsil seats the best installed match there.
+export const ROLE_PREFS = {
+  research: ['deepseek-r1', 'qwen3', 'phi4', 'llama3.1', 'gemma3', 'mistral'],
+  dev: ['qwen2.5-coder', 'qwen3-coder', 'deepseek-coder', 'codellama', 'qwen3', 'llama3.1'],
+  test: ['qwen2.5-coder', 'qwen3-coder', 'deepseek-coder', 'codellama', 'qwen3', 'llama3.1'],
+  design: ['gemma3', 'llava', 'qwen3', 'llama3.1', 'mistral'],
+  review: ['qwen3', 'deepseek-r1', 'llama3.1', 'gpt-oss', 'mistral', 'gemma3'],
+  pm: ['qwen3', 'llama3.1', 'gpt-oss', 'mistral', 'gemma3'],
+};
+
+// Suggested downloads shown in the lobby. Sizes are the download size.
+export const SUGGESTED_OLLAMA = [
+  { model: 'qwen3:8b', size: '5.2 GB', note: 'All-rounder. Good PM, Reviewer, Researcher' },
+  { model: 'qwen2.5-coder:7b', size: '4.7 GB', note: 'Coding. Developer and Tester' },
+  { model: 'gemma3:4b', size: '3.3 GB', note: 'Light and quick, can look at images. Designer' },
+  { model: 'llama3.1:8b', size: '4.9 GB', note: 'Meta\'s all-rounder' },
+  { model: 'deepseek-r1:8b', size: '5.2 GB', note: 'Thinks step by step. Slow but careful Researcher' },
+  { model: 'mistral', size: '4.1 GB', note: 'Mistral 7B, quick general model' },
+  { model: 'phi4', size: '9.1 GB', note: 'Microsoft, strong reasoning, needs 16 GB RAM' },
 ];

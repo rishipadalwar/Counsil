@@ -11,7 +11,7 @@ let cur = null;          // open panel: role key | 'meet' | 'lobby' | 'settings'
 const pending = {};      // role key -> { text, from, abort }
 let meetRun = null;      // live meeting { meeting, turns, live, abort }
 let viewMeeting = null;  // id of a past meeting being viewed
-let catalog = null, catQuery = '', catSrc = 'openrouter', catFree = false;
+let catalog = null, catQuery = '', catSrc = 'ollama', catFree = false;
 let status = null;
 
 /* ---------- api ---------- */
@@ -64,7 +64,7 @@ async function assign(k, id) {
 }
 
 /* ---------- panel ---------- */
-function open(k) { cur = k; viewMeeting = null; render(true); }
+function open(k) { cur = k; viewMeeting = null; render(!!S.roles[k] || k === 'meet'); if (k === 'lobby') loadCatalog(); }
 function close() { cur = null; panel.hidden = true; inset(); }
 const inset = () => office.setInset(panel.hidden || innerWidth < 700 ? 0 : panel.offsetWidth + 12);
 addEventListener('resize', () => inset());
@@ -176,51 +176,88 @@ function turnHtml(t, live) {
 function lobbyView() {
   const rows = S.lobby.map(m => { const s = seatedRole(m.id); return `<li>${dotFor(m)}<span class="chip" draggable="true" data-model="${m.id}" style="border:0;padding:0;min-height:0">${esc(m.label)}</span>
     <span class="meta">${s ? esc(roleName(s)) + ' desk' : 'waiting'} · ${m.provider === 'ollama' ? 'local' : 'OpenRouter'}</span>${s ? '' : `<button class="b sm ghost" data-act="fire" data-id="${m.id}" title="Remove from the lobby">Let go</button>`}</li>`; }).join('');
+  const tabs = `<div class="row" style="margin-bottom:8px"><button class="chip ${catSrc === 'ollama' ? 'on' : ''}" data-act="src" data-src="ollama">On this PC (Ollama)</button><button class="chip ${catSrc === 'openrouter' ? 'on' : ''}" data-act="src" data-src="openrouter">Cloud (OpenRouter)</button></div>`;
   let list = '';
   if (!catalog) list = `<p class="hint">Loading models…</p>`;
+  else if (catSrc === 'ollama') list = ollamaHire();
   else {
-    let src = catSrc === 'ollama' ? catalog.ollama : catalog.openrouter;
+    let src = catalog.openrouter;
     if (catFree) src = src.filter(m => m.inPrice === 0 && m.outPrice === 0);
     const q = catQuery.toLowerCase().split(/\s+/).filter(Boolean);
     if (q.length) src = src.filter(m => q.every(w => (m.model + ' ' + m.label).toLowerCase().includes(w)));
     const shown = src.slice(0, 60);
-    list = catSrc === 'ollama' && !catalog.ollamaOnline
-      ? `<p class="hint">Ollama isn't running on this computer. Install it from <a href="https://ollama.com" target="_blank" rel="noopener">ollama.com</a>, run <code>ollama pull llama3.2</code>, then come back. Local models are free and private.</p>`
-      : catSrc === 'openrouter' && catalog.openrouterError ? `<p class="hint no">${esc(catalog.openrouterError)}</p>`
-      : `<ul class="ml">${shown.map(m => `<li>${dotFor(m)}<span><b>${esc(m.label)}</b><br><span class="src">${esc(m.model)}</span></span><span class="meta">${price(m)}</span><button class="b sm" data-act="hire" data-p="${m.provider}" data-m="${esc(m.model)}" data-l="${esc(m.label)}">Hire</button></li>`).join('') || '<li class="hint">No matches.</li>'}</ul>
-        ${src.length > shown.length ? `<p class="hint">Showing 60 of ${src.length}. Search to narrow it down.</p>` : ''}`;
+    list = `${S.settings.hasKey ? '' : `<p class="hint">Cloud models need an OpenRouter key, added in <a href="#" data-act="open" data-k="settings">Settings</a>. You can hire them now, but they'll only reply once the key is in.</p>`}
+      <div class="row"><input type="search" id="catq" placeholder="Search, e.g. claude, gemini flash, gpt" value="${esc(catQuery)}" style="flex:1"></div>
+      <label class="row hint" style="margin:8px 0"><input type="checkbox" id="catfree" ${catFree ? 'checked' : ''}> Free models only</label>
+      ${catalog.openrouterError ? `<p class="hint no">${esc(catalog.openrouterError)}</p>` : `<ul class="ml">${shown.map(m => `<li>${dotFor(m)}<span><b>${esc(m.label)}</b><br><span class="src">${esc(m.model)}</span></span><span class="meta">${price(m)}</span><button class="b sm" data-act="hire" data-p="${m.provider}" data-m="${esc(m.model)}" data-l="${esc(m.label)}">Hire</button></li>`).join('') || '<li class="hint">No matches.</li>'}</ul>
+        ${src.length > shown.length ? `<p class="hint">Showing 60 of ${src.length}. Search to narrow it down.</p>` : ''}`}
+      <p class="hint">Prices are per million tokens. A typical reply is around a thousand tokens, so most replies cost a fraction of a cent.</p>`;
   }
   return `${head('Room', 'Model lobby', `<p class="hint" style="margin:0">Everyone you've hired. Drag a name onto a cabin in the office to seat them there.</p>`)}
   <div class="pb">
-    <ul class="ml">${rows}</ul>
+    <ul class="ml">${rows || '<li class="hint">Nobody yet. Download a model below.</li>'}</ul>
     <h3>Hire a model</h3>
-    <div class="row"><input type="search" id="catq" placeholder="Search, e.g. claude, gemini flash, llama" value="${esc(catQuery)}" style="flex:1">
-    <select id="catsrc" style="width:auto"><option value="openrouter" ${catSrc === 'openrouter' ? 'selected' : ''}>OpenRouter</option><option value="ollama" ${catSrc === 'ollama' ? 'selected' : ''}>Ollama (local)</option></select></div>
-    <label class="row hint" style="margin:8px 0"><input type="checkbox" id="catfree" ${catFree ? 'checked' : ''}> Free models only</label>
-    ${list}
-    <p class="hint">Prices are per million tokens. A typical chat reply is around a thousand tokens, so most replies cost a fraction of a cent.</p>
+    ${tabs}${list}
   </div>`;
+}
+function ollamaHire() {
+  if (!catalog.ollamaOnline) return `<p>Ollama isn't running, so local models can't be used yet.</p>
+    <ol class="hint" style="padding-left:1.2em"><li>Install it by running this in a terminal:<br><code>curl -fsSL https://ollama.com/install.sh | sh</code></li><li>If it's installed but stopped, start it with <code>ollama serve</code>.</li><li>Then <a href="#" data-act="recheck">check again</a>.</li></ol>`;
+  const have = new Set(catalog.ollama.map(m => m.model));
+  const gb = b => b ? (b / 1e9).toFixed(1) + ' GB' : '';
+  const installed = catalog.ollama.map(m => `<li>${dotFor(m)}<b>${esc(m.model)}</b><span class="meta">${gb(m.size)}</span><button class="b sm ghost" data-act="hire" data-p="ollama" data-m="${esc(m.model)}" data-l="${esc(m.model)}" title="Add another robot running this model">Hire another</button></li>`).join('');
+  const sugg = catalog.suggested.filter(x => !have.has(x.model) && !have.has(x.model + ':latest'));
+  const pull = pulling ? `<div class="m" style="max-width:100%"><b>Downloading ${esc(pulling.model)}</b>${esc(pulling.status || '')}${pulling.pct != null ? ` · ${pulling.pct}%` : ''}
+      <div style="height:8px;border-radius:4px;background:var(--card);margin-top:6px"><div style="height:8px;border-radius:4px;background:var(--acc);width:${pulling.pct || 0}%"></div></div>
+      <div class="acts"><button class="b sm ghost" data-act="cancelpull">Cancel</button></div></div>` : '';
+  return `${installed ? `<p class="hint" style="margin-top:0">Installed on this PC. Each one is already in the lobby; "Hire another" adds a second robot running the same model.</p><ul class="ml">${installed}</ul>` : '<p class="hint">No models downloaded yet.</p>'}
+    <h3>Download a model</h3>${pull}
+    <ul class="ml">${sugg.map(x => `<li><span><b>${esc(x.model)}</b><br><span class="src">${esc(x.note)}</span></span><span class="meta">${esc(x.size)}</span><button class="b sm" data-act="pull" data-m="${esc(x.model)}" ${pulling ? 'disabled' : ''}>Download</button></li>`).join('')}</ul>
+    <div class="row" style="margin-top:8px"><input type="text" id="pullname" placeholder="Any name from ollama.com/library, e.g. llama3.2:3b" style="flex:1"><button class="b sm" data-act="pull" ${pulling ? 'disabled' : ''}>Download</button></div>
+    <p class="hint">Local models are free and private. Each one sits on your disk, and the 7 to 8B ones need about 8 GB of memory while they talk.</p>`;
 }
 
 function settingsView() {
   const st = S.settings;
-  const keyLine = st.hasKey ? `<span class="ok">Key saved</span> <span class="src">(${esc(st.keyHint)})</span>` : `<span class="no">No key yet</span>`;
+  const keyLine = st.hasKey ? `<span class="ok">Key saved</span> <span class="src">(${esc(st.keyHint)})</span>` : `<span class="src">none</span>`;
   const usage = status?.key ? `<p class="hint">Spent so far on this key: $${(status.key.usage || 0).toFixed(2)}${status.key.limit ? ` of a $${status.key.limit} limit` : ''}.</p>` : '';
+  const ol = status ? (status.ollamaOnline ? `<span class="ok">running, ${status.ollamaModels} model${status.ollamaModels === 1 ? '' : 's'}</span>` : '<span class="no">not running</span>') : '';
   return `${head('Setup', 'Settings')}
   <div class="pb">
-    ${st.hasKey ? '' : `<p>Counsil needs an <b>OpenRouter</b> key to talk to models. One key reaches Claude, GPT, Gemini, DeepSeek, Llama and hundreds more, and you pay per use.</p>
-      <ol class="hint" style="padding-left:1.2em"><li>Sign in at <a href="https://openrouter.ai/keys" target="_blank" rel="noopener">openrouter.ai/keys</a> and add a few dollars of credit (some models are free).</li><li>Create a key and paste it below.</li></ol>`}
-    <label class="f" for="orkey">OpenRouter API key · ${keyLine}</label>
+    <h3 style="margin-top:0">Local models (Ollama) · ${ol}</h3>
+    <p class="hint" style="margin-top:0">Counsil runs models on your own PC through Ollama: free, private, no account needed.${status && !status.ollamaOnline ? ` Install it with <code>curl -fsSL https://ollama.com/install.sh | sh</code>, or start it with <code>ollama serve</code>.` : ''} Download models from the <a href="#" data-act="open" data-k="lobby">lobby</a>.</p>
+    <label class="f" for="olurl">Ollama address</label>
+    <input type="text" id="olurl" value="${esc(st.ollamaUrl)}">
+    <h3>Cloud models (optional) · OpenRouter key: ${keyLine}</h3>
+    <p class="hint" style="margin-top:0">Add a key from <a href="https://openrouter.ai/keys" target="_blank" rel="noopener">openrouter.ai/keys</a> if you also want cloud models like Gemini, GPT or Claude. Paste it here yourself, never in a chat. It's saved in the git-ignored <code>.env</code> file and the page never sees it.</p>
     <input type="password" id="orkey" autocomplete="off" placeholder="${st.hasKey ? 'Paste a new key to replace it' : 'sk-or-…'}">
     ${usage}
-    <p class="hint">It's saved in the <code>.env</code> file in your Counsil folder, which git ignores, so it won't be pushed to GitHub. The page itself never sees it.</p>
-    <label class="f" for="olurl">Ollama address (optional, for free local models) · ${status ? (status.ollamaOnline ? `<span class="ok">running, ${status.ollamaModels} model${status.ollamaModels === 1 ? '' : 's'}</span>` : '<span class="no">not running</span>') : ''}</label>
-    <input type="text" id="olurl" value="${esc(st.ollamaUrl)}">
     <div class="row" style="margin-top:12px"><button class="b pri" data-act="savesettings">Save</button></div>
     <h3>Start over</h3>
-    <p class="hint">Puts the default team back and deletes all chats and meetings. Your key stays.</p>
+    <p class="hint">Empties the desks and deletes all chats and meetings, then seats your local models again. Your key stays.</p>
     <button class="b warn" data-act="reset">Reset the office</button>
   </div>`;
+}
+
+/* ---------- downloads ---------- */
+let pulling = null;
+async function pullModel(model) {
+  if (pulling || !model) return;
+  const ctl = new AbortController();
+  pulling = { model, status: 'starting', pct: null, abort: ctl };
+  render();
+  let last = 0;
+  try {
+    await stream('/api/ollama/pull', { model }, ev => {
+      if (ev.type === 'progress') {
+        pulling.status = ev.status;
+        pulling.pct = ev.total ? Math.floor(ev.completed / ev.total * 100) : null;
+        if (cur === 'lobby' && performance.now() - last > 400) { last = performance.now(); render(); }
+      } else if (ev.type === 'done') { refreshState(ev.state); toast(`${model} is ready and waiting in the lobby`); }
+      else if (ev.type === 'error') throw new Error(ev.message);
+    }, ctl.signal);
+  } catch (e) { if (e.name !== 'AbortError') toast(e.message, true); }
+  pulling = null; catalog = null; await loadCatalog(); render();
 }
 
 /* ---------- chat ---------- */
@@ -315,6 +352,10 @@ panel.addEventListener('click', async e => {
     else if (act === 'backmeet') { viewMeeting = null; render(); }
     else if (act === 'delmeet') { if (confirm('Delete this meeting?')) { await refreshState(await api('DELETE', `/api/meetings/${t.dataset.id}`)); viewMeeting = null; render(); } }
     else if (act === 'hire') { const r = await api('POST', '/api/lobby', { provider: t.dataset.p, model: t.dataset.m, label: t.dataset.l }); await refreshState(r.state); toast(`${r.entry.label} joined the lobby`); render(); }
+    else if (act === 'src') { catSrc = t.dataset.src; render(); }
+    else if (act === 'pull') pullModel(t.dataset.m || $('#pullname')?.value.trim());
+    else if (act === 'cancelpull') pulling?.abort.abort();
+    else if (act === 'recheck') { catalog = null; render(); await loadCatalog(); await refreshState(); render(); }
     else if (act === 'fire') { await refreshState(await api('DELETE', `/api/lobby/${t.dataset.id}`)); render(); }
     else if (act === 'savesettings') {
       t.disabled = true; t.textContent = 'Checking…';
@@ -327,7 +368,6 @@ panel.addEventListener('click', async e => {
 panel.addEventListener('change', e => {
   const t = e.target;
   if (t.dataset.act === 'forward' && t.value) forward(cur, t.dataset.msg, t.value);
-  else if (t.id === 'catsrc') { catSrc = t.value; render(); }
   else if (t.id === 'catfree') { catFree = t.checked; render(); }
   else if (t.id === 'rounds') meetView.rounds = Number(t.value);
 });
@@ -365,7 +405,10 @@ try {
   $('#load').remove();
   const last = S.meetings.at(-1);
   if (last) office.setMeetingSign(last.topic, 'Last meeting · notes shared with the team');
-  if (!S.settings.hasKey) { open('settings'); status = await api('GET', '/api/status').catch(() => null); render(); }
+  // First run: nobody hired yet, so show where to get local models.
+  if (!S.lobby.length) open('lobby');
+  // Models pulled in a terminal show up when you come back to the tab.
+  addEventListener('focus', async () => { if (meetRun || Object.keys(pending).length) return; const n = S.lobby.length; await refreshState().catch(() => {}); if (S.lobby.length !== n && cur) { catalog = null; loadCatalog(); render(); } });
 } catch (e) {
   $('#load').textContent = `Couldn't reach the Counsil server. Is "npm start" still running? (${e.message})`;
 }
