@@ -57,15 +57,17 @@ export const SUGGESTED_OLLAMA = [
   { model: 'phi4', size: '9.1 GB', note: 'Microsoft, strong reasoning, needs 16 GB RAM' },
 ];
 
-// Starting staff (OpenRouter ids). Hire or fire more from the lobby in the app.
+// Starting staff (OpenRouter ids). The desks start with free models, which need a key but no credit
+// (they're rate-limited and sometimes busy). Paid models wait in the lobby. Hire or fire more in the app.
 export const DEFAULT_LOBBY = [
-  { model: 'google/gemini-4-hydrogen', label: 'Gemini 4 Hydrogen', role: 'research' },
-  { model: 'anthropic/claude-sonnet-5.5', label: 'Claude Sonnet 5.5', role: 'dev' },
-  { model: 'deepseek/deepseek-v4.1-flash', label: 'DeepSeek V4.1 Flash', role: 'test' },
-  { model: 'qwen/qwen4-max', label: 'Qwen4 Max', role: 'design' },
-  { model: 'moonshotai/kimi-k3.1-pro', label: 'Kimi K3.1 Pro', role: 'review' },
-  { model: 'openai/gpt-6.1-terra', label: 'GPT-6.1 Terra', role: 'pm' },
-  { model: 'anthropic/claude-haiku-5.5', label: 'Claude Haiku 5.5' },
-  { model: 'google/gemma-4-31b-it:free', label: 'Gemma 4 31B (free)' },
-  { model: 'nvidia/nemotron-3.5-lightning:free', label: 'Nemotron 3.5 Lightning (free)' },
+  { model: 'meta/muse-ember-1.1:free', label: 'Muse Ember 1.1 (free)', role: 'research' },
+  { model: 'recursive/flint-v1.1:free', label: 'Flint 1.1 (free)', role: 'dev' },
+  { model: 'nvidia/nemotron-3.5-lightning:free', label: 'Nemotron 3.5 Lightning (free)', role: 'test' },
+  { model: 'nvidia/nemotron-3.5-super-vl:free', label: 'Nemotron 3.5 Super VL (free)', role: 'design' },
+  { model: 'nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free', label: 'Nemotron 3 Nano Omni (free)', role: 'review' },
+  { model: 'nvidia/nemotron-3-ultra-550b-a55b:free', label: 'Nemotron 3 Ultra (free)', role: 'pm' },
+  { model: 'anthropic/claude-sonnet-5.5', label: 'Claude Sonnet 5.5' },
+  { model: 'google/gemini-4-hydrogen', label: 'Gemini 4 Hydrogen' },
+  { model: 'openai/gpt-6.1-terra', label: 'GPT-6.1 Terra' },
+  { model: 'deepseek/deepseek-v4.1-flash', label: 'DeepSeek V4.1 Flash' },
 ];

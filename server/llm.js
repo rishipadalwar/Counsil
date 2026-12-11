@@ -71,7 +71,7 @@ export async function streamChat(entry, messages, onDelta, signal) {
 
   /* ---------- OpenRouter (optional, for cloud models) ---------- */
   if (!hasKey()) throw new Error('No OpenRouter key yet. Open Settings (top left) and paste your key.');
-  const res = await fetch(`${OR_BASE}/chat/completions`, {
+  const call = () => fetch(`${OR_BASE}/chat/completions`, {
     method: 'POST', signal,
     headers: {
       'content-type': 'application/json',
@@ -81,7 +81,21 @@ export async function streamChat(entry, messages, onDelta, signal) {
     },
     body: JSON.stringify({ model: entry.model, messages, stream: true }),
   });
-  if (!res.ok) throw new Error(`OpenRouter (${res.status}): ${await errorText(res)}`);
+  // Free models are often busy (429): wait a moment and try again before giving up.
+  let res;
+  for (let attempt = 0; ; attempt++) {
+    res = await call();
+    if (res.status !== 429 || attempt >= 2) break;
+    await res.text().catch(() => {});
+    await new Promise(r => setTimeout(r, 2500 * (attempt + 1)));
+  }
+  if (!res.ok) {
+    const err = await errorText(res);
+    if (res.status === 429) throw new Error(`${entry.label} is busy right now (too many requests). Free models get crowded: try again in a minute, or seat a different model at this desk.`);
+    if (res.status === 403 && /limit/i.test(err)) throw new Error(`Your OpenRouter key has hit its spending limit, so paid models like ${entry.label} can't answer. Add credit and raise the key's limit at openrouter.ai/keys, or seat a model marked "(free)" at this desk.`);
+    if (res.status === 402) throw new Error(`${entry.label} needs OpenRouter credit. Add some at openrouter.ai, or seat a model marked "(free)" at this desk.`);
+    throw new Error(`OpenRouter (${res.status}): ${err}`);
+  }
   await readLines(res, line => {
     if (!line.startsWith('data:')) return; // keep-alive comments
     const data = line.slice(5).trim();

@@ -96,6 +96,9 @@ async function chat(req, res, key) {
     save();
     stream.emit({ type: 'done', reply });
   } catch (e) {
+    // Don't keep a question that never got an answer.
+    role.history = role.history.filter(m => m !== userMsg);
+    save();
     if (!stream.signal.aborted) stream.emit({ type: 'error', message: e.message });
   }
   stream.end();
