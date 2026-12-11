@@ -48,7 +48,7 @@ function freshState() {
     const seat = DEFAULT_LOBBY.findIndex(m => m.role === k);
     roles[k] = { name: ROLES[k].name, job: ROLES[k].job, prompt: ROLES[k].prompt, modelId: lobby[seat]?.id || null, history: [] };
   }
-  return { version: 3, roles, lobby, meetings: [], seenOllama: [] };
+  return { version: 3, createdAt: Date.now(), roles, lobby, meetings: [], seenOllama: [] };
 }
 
 // Keeps the office in step with the models installed in Ollama:
@@ -101,6 +101,7 @@ export function getState() {
 
 let timer = null;
 export function save() {
+  if (state) state.savedAt = Date.now();
   clearTimeout(timer);
   timer = setTimeout(() => {
     fs.mkdirSync(DATA_DIR, { recursive: true });
@@ -108,6 +109,14 @@ export function save() {
     fs.writeFileSync(tmp, JSON.stringify(state, null, 2));
     fs.renameSync(tmp, STATE_FILE);
   }, 150);
+}
+
+// Replaces the whole office with a backup (used to restore from the browser after a hosted server restarts).
+export function importState(obj) {
+  if (!obj || typeof obj !== 'object' || !obj.roles || !Array.isArray(obj.lobby) || !Array.isArray(obj.meetings)) throw new Error('That backup looks broken.');
+  for (const k of ROLE_ORDER) if (!obj.roles[k] || !Array.isArray(obj.roles[k].history)) throw new Error('That backup looks broken.');
+  state = obj; state.seenOllama ||= []; save();
+  return state;
 }
 
 export function resetState() { state = freshState(); save(); return state; }

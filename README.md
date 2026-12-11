@@ -45,3 +45,12 @@ public/app.js       side panels and wiring
 ```
 
 The server only listens on 127.0.0.1, so nothing else on your network can reach it.
+
+## Put it online (Render + Vercel)
+
+The server (with your key) runs on **Render**; the page can also be served from **Vercel**. Online, Counsil is locked with a password so nobody else can spend your OpenRouter credit.
+
+1. **Render:** New → Blueprint → pick this repo. It reads `render.yaml`. Fill in `OPENROUTER_API_KEY`, `APP_PASSWORD` (your password for the office) and, once you have the Vercel address, `ALLOWED_ORIGINS` (e.g. `https://counsil.vercel.app`). Your server ends up at something like `https://counsil.onrender.com`, which also serves the full app by itself.
+2. **Vercel:** Add New → Project → import this repo. Add the environment variable `COUNSIL_API_URL` set to your Render address, then deploy.
+
+Good to know about the free plans: the Render server falls asleep after 15 minutes without visitors, so the first visit after a break takes up to a minute to wake it. It also forgets its files when it sleeps, so online Counsil keeps a backup of your office in your browser and restores it automatically.

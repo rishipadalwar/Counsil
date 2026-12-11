@@ -1,18 +1,23 @@
 // Counsil: a tiny local server. Serves the 3D office and relays chats to OpenRouter or Ollama.
-// It only listens on this computer (127.0.0.1), and your key never leaves the server.
+// On your PC it only listens on this computer (127.0.0.1). Online (Render) it is locked with APP_PASSWORD.
+// Either way, your OpenRouter key never leaves the server.
 import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
-import { ROOT, loadEnv, saveEnv, getState, save, newId, modelById, roleOfModel, defaultPrompt, resetState, syncOllama } from './store.js';
+import { ROOT, loadEnv, saveEnv, getState, save, newId, modelById, roleOfModel, defaultPrompt, resetState, syncOllama, importState } from './store.js';
+import { HOSTED, lockOn, isAuthed, login, allowedOrigin } from './auth.js';
 import { streamChat, openrouterCatalog, ollamaCatalog, hasKey, ollamaUrl, checkKey, notReady, ollamaPull } from './llm.js';
 import { ROLE_ORDER, SUGGESTED_OLLAMA } from './defaults.js';
 
 // Pick up newly installed Ollama models and seat them at empty desks.
-async function sync() { const ol = await ollamaCatalog(); syncOllama(ol.list); return ol; }
+async function sync() {
+  if (HOSTED && !process.env.OLLAMA_URL) return { online: false, list: [] }; // no local models on a web server
+  const ol = await ollamaCatalog(); syncOllama(ol.list); return ol;
+}
 
 loadEnv();
 const PORT = Number(process.env.PORT) || 4747;
-const HOST = process.env.HOST || '127.0.0.1';
+const HOST = process.env.HOST || (HOSTED ? '0.0.0.0' : '127.0.0.1');
 const PUBLIC = path.join(ROOT, 'public');
 const THREE = path.join(ROOT, 'node_modules', 'three');
 const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css', '.json': 'application/json', '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon' };
@@ -49,12 +54,13 @@ function publicState() {
     roleOrder: ROLE_ORDER,
     lobby: s.lobby,
     meetings: s.meetings.slice(-20).map(m => ({ ...m })),
+    createdAt: s.createdAt, savedAt: s.savedAt,
     settings: settingsInfo(),
   };
 }
 function settingsInfo() {
   const k = (process.env.OPENROUTER_API_KEY || '').trim();
-  return { hasKey: hasKey(), keyHint: k ? `…${k.slice(-4)}` : '', ollamaUrl: ollamaUrl() };
+  return { hasKey: hasKey(), keyHint: k ? `…${k.slice(-4)}` : '', ollamaUrl: ollamaUrl(), hosted: HOSTED };
 }
 
 /* ---------- prompts ---------- */
@@ -168,6 +174,7 @@ async function api(req, res, url) {
 
   if (p === '/api/settings' && M === 'POST') {
     const { openrouterKey, ollamaUrl: ou } = await readBody(req);
+    if (HOSTED) return fail(res, 400, 'Online, settings live on Render: change OPENROUTER_API_KEY under your service → Environment.');
     const updates = {};
     if (typeof openrouterKey === 'string' && openrouterKey.trim()) {
       const key = openrouterKey.trim();
@@ -183,8 +190,14 @@ async function api(req, res, url) {
     return send(res, 200, settingsInfo());
   }
 
+  if (p === '/api/export' && M === 'GET') return send(res, 200, getState());
+  if (p === '/api/import' && M === 'POST') {
+    try { importState((await readBody(req)).state); } catch (e) { return fail(res, 400, e.message); }
+    return send(res, 200, publicState());
+  }
+
   if (p === '/api/status' && M === 'GET') {
-    const ol = await ollamaCatalog();
+    const ol = await sync();
     let credits = null;
     if (hasKey()) { try { credits = await checkKey(process.env.OPENROUTER_API_KEY.trim()); } catch {} }
     return send(res, 200, { ...settingsInfo(), ollamaOnline: ol.online, ollamaModels: ol.list.length, key: credits && { usage: credits.usage, limit: credits.limit, freeTier: credits.is_free_tier } });
@@ -267,9 +280,23 @@ const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
   try {
     if (url.pathname.startsWith('/api/')) {
-      // Only accept API calls from this app's own page.
+      // Only this app's own page (or your Vercel page, listed in ALLOWED_ORIGINS) may call the API.
       const origin = req.headers.origin;
-      if (origin && new URL(origin).host !== req.headers.host) return fail(res, 403, 'Cross-site request blocked');
+      if (!allowedOrigin(origin, req.headers.host)) return fail(res, 403, 'Cross-site request blocked');
+      if (origin) {
+        res.setHeader('access-control-allow-origin', origin);
+        res.setHeader('vary', 'Origin');
+        res.setHeader('access-control-allow-headers', 'content-type, authorization');
+        res.setHeader('access-control-allow-methods', 'GET, POST, PATCH, DELETE, OPTIONS');
+      }
+      if (req.method === 'OPTIONS') { res.writeHead(204); return res.end(); }
+      if (url.pathname === '/api/health') return send(res, 200, { ok: true });
+      if (url.pathname === '/api/auth' && req.method === 'GET') return send(res, 200, { locked: lockOn(), ok: isAuthed(req) });
+      if (url.pathname === '/api/login' && req.method === 'POST') {
+        const r = login(req, (await readBody(req)).password);
+        return r.token ? send(res, 200, { token: r.token }) : fail(res, r.code, r.error);
+      }
+      if (!isAuthed(req)) return fail(res, 401, 'Locked. Enter the password.');
       return await api(req, res, url);
     }
     if (url.pathname.startsWith('/vendor/three/')) return serveFile(res, THREE, url.pathname.slice('/vendor/three/'.length));
@@ -283,7 +310,7 @@ const server = http.createServer(async (req, res) => {
 
 server.listen(PORT, HOST, () => {
   getState();
-  console.log(`\n  Counsil is open at http://localhost:${PORT}\n`);
+  console.log(HOSTED ? `\n  Counsil is running online on port ${PORT}${process.env.APP_PASSWORD ? '' : ' (LOCKED: set APP_PASSWORD to use it)'}\n` : `\n  Counsil is open at http://localhost:${PORT}\n`);
   sync().then(ol => console.log(ol.online
     ? `  Ollama is running with ${ol.list.length} model${ol.list.length === 1 ? '' : 's'}.\n`
     : ''));

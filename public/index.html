@@ -29,6 +29,16 @@
 <div class="help">Drag to orbit · scroll to zoom · right-drag to pan · click a room · drag a model card onto a cabin to seat it</div>
 <div id="toast" role="status"></div>
 <aside id="panel" hidden aria-live="polite"></aside>
+<div id="lock" hidden>
+  <form id="lockform" class="lockcard">
+    <h1>Counsil</h1>
+    <p>This office is locked. Enter your password.</p>
+    <input type="password" id="lockpw" autocomplete="current-password" aria-label="Password" placeholder="Password">
+    <button class="b pri">Open the office</button>
+    <p id="lockmsg" class="no" role="alert"></p>
+  </form>
+</div>
+<script src="/config.js"></script>
 <script type="module" src="/app.js"></script>
 </body>
 </html>

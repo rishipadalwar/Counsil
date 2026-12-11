@@ -15,14 +15,20 @@ let catalog = null, catQuery = '', catSrc = 'openrouter', catFree = false;
 let status = null;
 
 /* ---------- api ---------- */
+// Where the API lives: same place as this page, or your Render server when the page is on Vercel (see config.js).
+const BASE = (window.COUNSIL_API || '').replace(/\/+$/, '');
+const headers = json => { const h = json ? { 'content-type': 'application/json' } : {}; const t = localStorage.getItem('counsil-token'); if (t) h.authorization = `Bearer ${t}`; return h; };
+function checkLock(res) { if (res.status === 401) { showLock(); throw new Error('Locked. Enter the password.'); } }
 async function api(method, url, body) {
-  const res = await fetch(url, { method, headers: body ? { 'content-type': 'application/json' } : {}, body: body ? JSON.stringify(body) : undefined });
+  const res = await fetch(BASE + url, { method, headers: headers(!!body), body: body ? JSON.stringify(body) : undefined });
+  checkLock(res);
   const j = await res.json().catch(() => ({}));
   if (!res.ok) throw new Error(j.error || res.statusText);
   return j;
 }
 async function stream(url, body, onEvent, signal) {
-  const res = await fetch(url, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body), signal });
+  const res = await fetch(BASE + url, { method: 'POST', headers: headers(true), body: JSON.stringify(body), signal });
+  checkLock(res);
   if (!res.ok) { const j = await res.json().catch(() => ({})); throw new Error(j.error || res.statusText); }
   const reader = res.body.getReader(), dec = new TextDecoder(); let buf = '';
   while (true) {
@@ -33,7 +39,7 @@ async function stream(url, body, onEvent, signal) {
 }
 function toast(t, err) { const e = $('#toast'); e.textContent = t; e.classList.toggle('err', !!err); e.classList.add('on'); clearTimeout(toast.h); toast.h = setTimeout(() => e.classList.remove('on'), err ? 5000 : 2800); }
 const modelById = id => S.lobby.find(m => m.id === id);
-const roleName = k => S.roles[k]?.name || k;
+const roleName = k => S?.roles[k]?.name || k;
 const seatedRole = id => S.roleOrder.find(k => S.roles[k].modelId === id);
 const dotFor = m => `<span class="dot" style="--c:${colorFor(m)}"></span>`;
 const shortLine = t => { const s = t.replace(/```[\s\S]*?```/g, '[code]').replace(/[#*_`>]/g, '').replace(/\s+/g, ' ').trim(); const m = s.match(/^.{20,140}?[.!?](\s|$)/); return m ? m[0].trim() : s.slice(0, 120) + (s.length > 120 ? '…' : ''); };
@@ -49,7 +55,43 @@ const office = new Office($('#stage'), $('#labels'), {
 const dark = matchMedia('(prefers-color-scheme: dark)');
 office.setDark(dark.matches); dark.addEventListener('change', () => office.setDark(dark.matches));
 
-async function refreshState(s) { S = s || await api('GET', '/api/state'); office.setRoster(S.roles, S.lobby); }
+async function refreshState(s) { S = s || await api('GET', '/api/state'); office.setRoster(S.roles, S.lobby); backupSoon(); }
+
+/* ---------- backup ----------
+   A free Render server forgets everything when it goes to sleep. So online, the browser keeps a copy of the office
+   and hands it back when it finds the server starting fresh. */
+function backupSoon() {
+  if (!S?.settings?.hosted) return;
+  clearTimeout(backupSoon.t);
+  backupSoon.t = setTimeout(async () => {
+    try { const full = await api('GET', '/api/export'); localStorage.setItem('counsil-backup', JSON.stringify(full)); } catch {}
+  }, 1500);
+}
+async function restoreIfNeeded() {
+  if (!S.settings.hosted) return;
+  let b; try { b = JSON.parse(localStorage.getItem('counsil-backup') || 'null'); } catch { return; }
+  if (!b || b.createdAt === S.createdAt) return;
+  const untouched = !S.meetings.length && S.roleOrder.every(k => !S.roles[k].history.length);
+  if (!untouched) return;
+  try { await refreshState(await api('POST', '/api/import', { state: b })); toast('Restored your office from this browser'); } catch {}
+}
+
+/* ---------- password lock (online only) ---------- */
+function showLock(msg) {
+  const el = $('#lock'); el.hidden = false;
+  $('#lockmsg').textContent = msg || '';
+  setTimeout(() => $('#lockpw').focus(), 50);
+}
+$('#lockform').addEventListener('submit', async e => {
+  e.preventDefault();
+  try {
+    const res = await fetch(BASE + '/api/login', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ password: $('#lockpw').value }) });
+    const j = await res.json().catch(() => ({}));
+    if (!res.ok) return showLock(j.error || 'Could not sign in.');
+    localStorage.setItem('counsil-token', j.token);
+    location.reload();
+  } catch (err) { showLock(`Can't reach the server. If it was asleep, wait a minute and try again. (${err.message})`); }
+});
 
 async function assign(k, id) {
   if (meetRun) return toast('Wait for the meeting to finish first.', true);
@@ -222,6 +264,18 @@ function settingsView() {
   const keyLine = st.hasKey ? `<span class="ok">Key saved</span> <span class="src">(${esc(st.keyHint)})</span>` : `<span class="no">No key yet</span>`;
   const usage = status?.key ? `<p class="hint">Spent so far on this key: $${(status.key.usage || 0).toFixed(2)}${status.key.limit ? ` of a $${status.key.limit} limit` : ''}.</p>` : '';
   const ol = status ? (status.ollamaOnline ? `<span class="ok">running, ${status.ollamaModels} model${status.ollamaModels === 1 ? '' : 's'}</span>` : '<span class="src">not running</span>') : '';
+  if (st.hosted) return `${head('Setup', 'Settings')}
+  <div class="pb">
+    <p>This is the online copy of Counsil, running on Render.</p>
+    <label class="f">OpenRouter API key · ${st.hasKey ? `<span class="ok">set</span> <span class="src">(${esc(st.keyHint)})</span>` : '<span class="no">missing</span>'}</label>
+    ${usage}
+    <p class="hint">Online, the key lives in Render: open your service → <b>Environment</b> → <code>OPENROUTER_API_KEY</code>. The password is <code>APP_PASSWORD</code> in the same place.</p>
+    <p class="hint">Your office is backed up in this browser, because the free Render server forgets everything when it sleeps. Chats you have on another device or browser are separate.</p>
+    <div class="row" style="margin-top:12px"><button class="b ghost" data-act="signout">Lock this browser</button></div>
+    <h3>Start over</h3>
+    <p class="hint">Puts the default team back and deletes all chats and meetings.</p>
+    <button class="b warn" data-act="reset">Reset the office</button>
+  </div>`;
   return `${head('Setup', 'Settings')}
   <div class="pb">
     ${st.hasKey ? '' : `<p>Counsil needs an <b>OpenRouter</b> key to talk to models. One key reaches Claude, GPT, Gemini, DeepSeek and hundreds more, and you pay per use.</p>
@@ -286,7 +340,7 @@ async function sendChat(k, text, from) {
       office.say(k, 'Something went wrong…', 3);
     } else if (pending[k].text) r.history.push({ id: 'cut' + Date.now(), role: 'assistant', content: pending[k].text + '\n\n*(stopped)*', model: modelById(r.modelId)?.label });
   }
-  delete pending[k]; office.setWorking(k, null); office.live(k, '');
+  delete pending[k]; office.setWorking(k, null); office.live(k, ''); backupSoon();
   if (cur === k) render(true);
 }
 
@@ -325,7 +379,7 @@ async function startMeeting() {
   const last = meetRun;
   meetRun = null;
   for (const k of S.roleOrder) { office.setWorking(k, null); office.live(k, ''); }
-  office.endMeeting();
+  office.endMeeting(); backupSoon();
   office.setMeetingSign(topic, 'Last meeting · notes shared with the team');
   const saved = S.meetings.at(-1);
   if (saved && saved.topic === topic) viewMeeting = saved.id;
@@ -364,6 +418,7 @@ panel.addEventListener('click', async e => {
       const s = await api('POST', '/api/settings', { openrouterKey: $('#orkey').value, ollamaUrl: $('#olurl').value }).finally(() => { t.disabled = false; t.textContent = 'Save'; });
       S.settings = s; toast('Settings saved'); status = await api('GET', '/api/status').catch(() => null); catalog = null; render();
     }
+    else if (act === 'signout') { localStorage.removeItem('counsil-token'); location.reload(); }
     else if (act === 'reset') { if (confirm('Reset the office? This deletes all chats and meetings.')) { await refreshState(await api('POST', '/api/reset')); toast('Fresh office'); render(); } }
   } catch (err) { toast(err.message, true); }
 });
@@ -403,14 +458,18 @@ async function loadCatalog() {
 
 /* ---------- boot ---------- */
 try {
+  $('#load').textContent = 'Waking up the office… (online, this can take up to a minute)';
+  const auth = await fetch(BASE + '/api/auth', { headers: headers() }).then(r => r.json());
+  if (auth.locked && !auth.ok) { $('#load').remove(); showLock(); throw null; }
   await refreshState();
+  await restoreIfNeeded();
   $('#load').remove();
   const last = S.meetings.at(-1);
   if (last) office.setMeetingSign(last.topic, 'Last meeting · notes shared with the team');
   // First run: no key yet, so show where to add one.
-  if (!S.settings.hasKey) { open('settings'); status = await api('GET', '/api/status').catch(() => null); render(); }
+  if (!S.settings.hasKey && !S.settings.hosted) { open('settings'); status = await api('GET', '/api/status').catch(() => null); render(); }
   // Models pulled in a terminal show up when you come back to the tab.
   addEventListener('focus', async () => { if (meetRun || Object.keys(pending).length) return; const n = S.lobby.length; await refreshState().catch(() => {}); if (S.lobby.length !== n && cur) { catalog = null; loadCatalog(); render(); } });
 } catch (e) {
-  $('#load').textContent = `Couldn't reach the Counsil server. Is "npm start" still running? (${e.message})`;
+  if (e) $('#load').textContent = `Couldn't reach the Counsil server. ${BASE ? 'If it was asleep, reload in a minute.' : 'Is "npm start" still running?'} (${e.message})`;
 }

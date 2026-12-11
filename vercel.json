@@ -1,0 +1,7 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "installCommand": "npm install",
+  "buildCommand": "node scripts/vercel-config.js && mkdir -p public/vendor && cp -r node_modules/three public/vendor/three",
+  "outputDirectory": "public",
+  "framework": null
+}

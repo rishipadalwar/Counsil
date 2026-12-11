@@ -72,3 +72,7 @@ a{color:var(--acc)}
 @media(max-width:700px){.title p,.help{display:none}.title h1{font-size:21px}
  #panel{top:auto;left:8px;right:8px;bottom:8px;width:auto;height:62vh}}
 @media(prefers-reduced-motion:reduce){#toast{transition:none}.dots b{animation:none;opacity:1}}
+#lock{position:fixed;inset:0;z-index:20;display:grid;place-items:center;background:rgba(42,29,26,.45);backdrop-filter:blur(4px)}
+#lock[hidden]{display:none}
+.lockcard{display:flex;flex-direction:column;gap:10px;background:var(--card);border-radius:20px;padding:24px;width:min(360px,calc(100vw - 32px));box-shadow:0 10px 40px rgba(60,20,0,.3)}
+.lockcard h1{margin:0;font:600 28px Fredoka,sans-serif}.lockcard p{margin:0}.lockcard #lockmsg:empty{display:none}

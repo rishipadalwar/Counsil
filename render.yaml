@@ -1,0 +1,16 @@
+# Render Blueprint: runs the Counsil server (API + page) on Render's free plan.
+services:
+  - type: web
+    name: counsil
+    runtime: node
+    plan: free
+    buildCommand: npm install
+    startCommand: npm start
+    healthCheckPath: /api/health
+    envVars:
+      - key: OPENROUTER_API_KEY
+        sync: false   # you paste this in the Render dashboard
+      - key: APP_PASSWORD
+        sync: false   # the password that unlocks the office
+      - key: ALLOWED_ORIGINS
+        sync: false   # your Vercel address, e.g. https://counsil.vercel.app
